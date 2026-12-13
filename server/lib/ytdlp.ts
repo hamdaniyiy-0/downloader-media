@@ -1,0 +1,744 @@
+import { spawn } from 'node:child_process';
+import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { platformFromUrl, type SupportedPlatform } from './validateUrl.js';
+
+const INSPECT_TIMEOUT_MS = 45_000;
+const DOWNLOAD_TIMEOUT_MS = Number(process.env.MEDIAVAULT_DOWNLOAD_TIMEOUT_MS || 300_000);
+const MAX_STDOUT_BYTES = 10 * 1024 * 1024;
+const MAX_STDERR_BYTES = 128 * 1024;
+const MAX_LOGGED_STDERR_CHARS = 8_000;
+const NETWORK_ATTEMPTS = 3;
+const NETWORK_RETRY_DELAY_MS = 600;
+const BROWSER_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+
+function commonYtdlpArgs(url: URL): string[] {
+  const args = ['--no-warnings', '--no-playlist', '--quiet', '--no-progress'];
+  const platform = platformFromUrl(url);
+
+  if (platform === 'tiktok' || platform === 'instagram') {
+    args.push('--user-agent', BROWSER_USER_AGENT);
+  }
+
+  if (platform === 'tiktok') {
+    args.push('--impersonate', 'chrome', '--referer', 'https://www.tiktok.com/');
+    const chainToken = process.env.TIKTOK_CHAIN_TOKEN?.trim();
+    if (chainToken) {
+      args.push('--add-header', `Cookie:tt_chain_token=${chainToken}`);
+    }
+  }
+
+  return args;
+}
+
+/**
+ * Resolver DNS milik curl_cffi (dipakai yt-dlp untuk impersonasi TikTok)
+ * sesekali gagal me-resolve host secara acak di Windows. Error ini bersifat
+ * sementara sehingga aman untuk dicoba ulang.
+ */
+function isTransientNetworkError(error: MediaError): boolean {
+  return error.status === 502 && error.message.startsWith('Tidak dapat menghubungi platform');
+}
+
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new AbortError('aborted'));
+    };
+    if (signal?.aborted) {
+      clearTimeout(timer);
+      reject(new AbortError('aborted'));
+      return;
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+interface RetryOptions {
+  timeoutMs: number;
+  fallbackMessage: string;
+  signal?: AbortSignal;
+  cleanup?: () => Promise<void> | void;
+}
+
+async function runYtdlpWithRetry(args: string[], options: RetryOptions): Promise<ProcessResult> {
+  let lastError: MediaError | undefined;
+
+  for (let attempt = 1; attempt <= NETWORK_ATTEMPTS; attempt += 1) {
+    try {
+      return await runProcess('python', ['-m', 'yt_dlp', ...args], {
+        timeoutMs: options.timeoutMs,
+        signal: options.signal,
+      });
+    } catch (error) {
+      const mediaError = friendlyProcessError(error, options.fallbackMessage);
+      lastError = mediaError;
+
+      if (!isTransientNetworkError(mediaError) || attempt === NETWORK_ATTEMPTS) {
+        throw mediaError;
+      }
+
+      console.error(
+        `[yt-dlp] Kegagalan koneksi sementara (percobaan ${attempt}/${NETWORK_ATTEMPTS}). Mencoba ulang...`,
+      );
+      await options.cleanup?.();
+      await delay(NETWORK_RETRY_DELAY_MS * attempt, options.signal);
+    }
+  }
+
+  throw lastError ?? new MediaError(options.fallbackMessage, 502);
+}
+
+interface RawFormat {
+  format_id?: string;
+  format_note?: string;
+  url?: string;
+  ext?: string;
+  width?: number;
+  height?: number;
+  fps?: number;
+  vcodec?: string;
+  acodec?: string;
+  filesize?: number;
+  filesize_approx?: number;
+  tbr?: number;
+  protocol?: string;
+}
+
+interface RawInfo {
+  id?: string;
+  extractor_key?: string;
+  title?: string;
+  uploader?: string;
+  channel?: string;
+  creator?: string;
+  duration?: number;
+  thumbnail?: string;
+  formats?: RawFormat[];
+  format_id?: string;
+  ext?: string;
+}
+
+export interface VideoFormat {
+  type: 'video';
+  formatId: string;
+  label: string;
+  resolution: string;
+  ext: 'mp4';
+  approxSizeBytes: number;
+}
+
+export interface AudioFormat {
+  type: 'audio';
+  formatId: 'mp3-320';
+  label: 'MP3 320kbps';
+  resolution: 'Audio';
+  ext: 'mp3';
+  approxSizeBytes: number;
+}
+
+export interface InspectResultData {
+  platform: SupportedPlatform;
+  title: string;
+  author: string;
+  durationSeconds: number;
+  thumbnailUrl: string;
+  previewUrl?: string;
+  recommendedFormat: VideoFormat;
+  availableFormats: Array<VideoFormat | AudioFormat>;
+}
+
+export class MediaError extends Error {
+  status: number;
+  detail?: string;
+
+  constructor(message: string, status = 502, detail?: string) {
+    super(message);
+    this.name = 'MediaError';
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+class TimeoutError extends Error {}
+class AbortError extends Error {}
+
+interface ProcessResult {
+  stdout: string;
+  stderr: string;
+}
+
+function runProcess(
+  command: string,
+  args: string[],
+  options: { timeoutMs: number; signal?: AbortSignal; stdoutLimit?: number },
+): Promise<ProcessResult> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timedOut = false;
+    let aborted = false;
+    let overflowed = false;
+    let stdout = '';
+    let stderr = '';
+    const stdoutLimit = options.stdoutLimit ?? MAX_STDOUT_BYTES;
+
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
+      if (error) reject(error);
+      else resolve({ stdout, stderr });
+    };
+
+    let child: ReturnType<typeof spawn>;
+    try {
+      // spawn + array argumen, tanpa shell: URL pengguna tidak pernah
+      // diinterpretasikan sebagai perintah shell.
+      child = spawn(command, args, {
+        shell: false,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, LC_ALL: 'C', LANG: 'C' },
+      });
+    } catch (error) {
+      reject(new MediaError(`Gagal menjalankan ${command}.`, 500, String(error)));
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      console.error(`[${command}] Timeout setelah ${options.timeoutMs} ms. Proses dihentikan.`);
+      child.kill('SIGKILL');
+    }, options.timeoutMs);
+
+    const onAbort = () => {
+      aborted = true;
+      child.kill('SIGKILL');
+    };
+
+    // Selalu tangkap event 'error' agar server tidak crash (unhandled 'error').
+    child.on('error', (error: NodeJS.ErrnoException) => {
+      clearTimeout(timer);
+      if (error.code === 'ENOENT') {
+        console.error(`[${command}] Binary tidak ditemukan: ${error.message}`);
+        finish(
+          new MediaError(
+            `${command} belum terpasang atau tidak ada di PATH server. Hubungi administrator.`,
+            500,
+            error.message,
+          ),
+        );
+        return;
+      }
+      console.error(`[${command}] Gagal menjalankan proses: ${error.message}`);
+      finish(new MediaError(`Gagal menjalankan ${command}.`, 500, error.message));
+    });
+
+    // Kumpulkan stdout sebagai stream, dengan batas keras 10MB.
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      if (settled) return;
+      stdout += chunk.toString();
+      if (stdout.length > stdoutLimit) {
+        overflowed = true;
+        console.error(
+          `[${command}] Output stdout melebihi ${Math.round(stdoutLimit / 1024 / 1024)} MB. Proses dihentikan.`,
+        );
+        child.kill('SIGKILL');
+      }
+    });
+
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      if (settled) return;
+      stderr += chunk.toString();
+      if (stderr.length > MAX_STDERR_BYTES) {
+        stderr = stderr.slice(-MAX_STDERR_BYTES);
+      }
+    });
+
+    child.on('close', (code) => {
+      if (settled) return;
+
+      if (timedOut) {
+        finish(
+          new MediaError(
+            `Proses melebihi batas waktu ${Math.round(options.timeoutMs / 1000)} detik dan dihentikan.`,
+            500,
+            stderr.trim().slice(-MAX_LOGGED_STDERR_CHARS),
+          ),
+        );
+        return;
+      }
+
+      if (aborted) {
+        finish(new AbortError('aborted'));
+        return;
+      }
+
+      if (overflowed) {
+        finish(new MediaError('Output metadata terlalu besar untuk diproses.', 500, stderr.trim().slice(-MAX_LOGGED_STDERR_CHARS)));
+        return;
+      }
+
+      if (code === 0) {
+        finish();
+        return;
+      }
+
+      // Jangan telan pesan asli yt-dlp: tampilkan penuh di terminal server.
+      console.error('YT-DLP ERROR:', stderr.trim() || `exit code ${code ?? 'unknown'}`);
+      const mediaError = mediaErrorFromOutput(
+        stderr,
+        `yt-dlp berhenti dengan exit code ${code ?? 'unknown'} tanpa pesan detail.`,
+      );
+      mediaError.detail = stderr.trim().slice(-MAX_LOGGED_STDERR_CHARS) || undefined;
+      finish(mediaError);
+    });
+
+    if (options.signal?.aborted) {
+      onAbort();
+      finish(new AbortError('aborted'));
+      return;
+    }
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function mediaErrorFromOutput(output: string, fallback: string): MediaError {
+  const trimmed = output.trim().slice(-MAX_LOGGED_STDERR_CHARS);
+  const text = trimmed.toLowerCase();
+
+  if (
+    text.includes('private video') ||
+    text.includes('this video is private') ||
+    text.includes('video is unavailable') ||
+    text.includes('has been removed') ||
+    text.includes('not available') ||
+    text.includes('login required') ||
+    text.includes('requested content is not available')
+  ) {
+    return new MediaError('Video bersifat privat atau dibatasi platform.', 422);
+  }
+
+  if (
+    text.includes('sign in to confirm') ||
+    text.includes('confirm you’re not a bot') ||
+    text.includes("confirm you're not a bot") ||
+    text.includes('captcha') ||
+    text.includes('too many requests') ||
+    text.includes('rate-limit')
+  ) {
+    return new MediaError('Platform membatasi akses saat ini. Coba lagi beberapa saat lagi.', 429);
+  }
+
+  if (text.includes('http error 403') || text.includes('403 forbidden')) {
+    return new MediaError('Platform menolak akses (HTTP 403). Coba lagi beberapa saat lagi.', 502, trimmed || undefined);
+  }
+
+  if (text.includes('http error 405') || text.includes('405 method not allowed')) {
+    return new MediaError(
+      `Platform menolak request (HTTP 405). Detail yt-dlp: ${trimmed}`,
+      502,
+      trimmed || undefined,
+    );
+  }
+
+  if (text.includes('ip address is blocked') || text.includes('blocked from accessing')) {
+    return new MediaError(
+      'Platform memblokir akses dari IP server untuk konten ini. Coba konten lain atau gunakan koneksi lain.',
+      403,
+    );
+  }
+
+  if (
+    text.includes('could not resolve host') ||
+    text.includes('failed to perform, curl') ||
+    text.includes('unable to download webpage') ||
+    text.includes('network is unreachable') ||
+    text.includes('connection refused') ||
+    text.includes('connection reset')
+  ) {
+    return new MediaError(
+      'Tidak dapat menghubungi platform. Periksa koneksi internet server lalu coba lagi.',
+      502,
+    );
+  }
+
+  if (
+    text.includes('unable to extract webpage video data') ||
+    text.includes('unable to extract universal data') ||
+    text.includes('unable to extract webpage data')
+  ) {
+    return new MediaError('Konten tidak dapat dibaca. Platform membatasi akses atau tautan tidak publik.', 422);
+  }
+
+  if (text.includes('unsupported url') || text.includes('no video formats found')) {
+    return new MediaError('Tautan tidak didukung. Pastikan ini adalah URL video publik.', 400);
+  }
+
+  if (text.includes('requested format is not available') || text.includes('requested format not available')) {
+    return new MediaError('Format yang dipilih tidak tersedia. Pilih resolusi lain.', 422);
+  }
+
+  if (text.includes('ffmpeg') && (text.includes('not found') || text.includes('not installed'))) {
+    return new MediaError('ffmpeg belum terpasang di server. Hubungi administrator.', 503);
+  }
+
+  if (text.includes('timed out') || text.includes('timeout')) {
+    return new MediaError('Proses melebihi batas waktu. Coba lagi beberapa saat lagi.', 500);
+  }
+
+  return new MediaError(
+    trimmed ? `${fallback} Detail yt-dlp: ${trimmed}` : fallback,
+    502,
+    trimmed || undefined,
+  );
+}
+
+function friendlyProcessError(error: unknown, fallback: string): MediaError {
+  if (error instanceof MediaError) return error;
+  if (error instanceof TimeoutError) {
+    return new MediaError('Proses melebihi batas waktu. Coba lagi beberapa saat lagi.', 500);
+  }
+  if (error instanceof AbortError) {
+    return new MediaError('Unduhan dibatalkan.', 499);
+  }
+  return new MediaError(fallback, 502);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * yt-dlp dapat menulis baris informasi/peringatan ke stdout pada beberapa
+ * konfigurasi. Ambil objek JSON pertama yang valid, bukan seluruh stdout.
+ */
+function parseInspectJson(stdout: string): RawInfo {
+  const trimmed = stdout.trim();
+  if (!trimmed) throw new Error('stdout kosong');
+
+  const candidates = new Set<string>([trimmed]);
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    candidates.add(trimmed.slice(firstBrace, lastBrace + 1));
+  }
+
+  const lines = trimmed.split(/\r?\n/);
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index].trim();
+    if (line.startsWith('{') && line.endsWith('}')) candidates.add(line);
+  }
+
+  for (const candidate of candidates) {
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      if (isPlainObject(parsed)) return parsed as RawInfo;
+    } catch {
+      // Coba kandidat berikutnya.
+    }
+  }
+
+  throw new Error('Objek JSON metadata tidak ditemukan pada stdout yt-dlp.');
+}
+
+function estimateBytes(format: RawFormat, durationSeconds: number): number {
+  const direct = format.filesize || format.filesize_approx;
+  if (direct && direct > 0) return Math.round(direct);
+  if (format.tbr && format.tbr > 0 && durationSeconds > 0) {
+    return Math.round((format.tbr * 1000 * durationSeconds) / 8);
+  }
+  return 0;
+}
+
+function getQualityHeight(format: RawFormat): number {
+  const height = format.height ?? 0;
+  if (!height) return 0;
+  const width = format.width;
+  return width && width > 0 ? Math.min(height, width) : height;
+}
+
+function uniqueByHeight(formats: RawFormat[]): RawFormat[] {
+  const byHeight = new Map<number, RawFormat>();
+  const score = (format: RawFormat) =>
+    (format.vcodec?.startsWith('avc1') ? 2 : 0) +
+    (format.acodec && format.acodec !== 'none' ? 1 : 0) +
+    (format.tbr ?? 0) / 10_000;
+
+  for (const format of formats) {
+    const qualityHeight = getQualityHeight(format);
+    if (!qualityHeight) continue;
+    const existing = byHeight.get(qualityHeight);
+    if (!existing) {
+      byHeight.set(qualityHeight, format);
+      continue;
+    }
+    if (score(format) > score(existing)) {
+      byHeight.set(qualityHeight, format);
+    }
+  }
+  return [...byHeight.values()].sort((a, b) => getQualityHeight(a) - getQualityHeight(b));
+}
+
+function isWatermarkedFormat(format: RawFormat): boolean {
+  const id = (format.format_id ?? '').toLowerCase();
+  const note = (format.format_note ?? '').toLowerCase();
+  return id.includes('watermark') || note.includes('watermark');
+}
+
+function pickBestSingleFormat(formats: RawFormat[]): RawFormat | undefined {
+  if (formats.length === 0) return undefined;
+  const nonWatermarked = formats.filter((format) => !isWatermarkedFormat(format));
+  const pool = nonWatermarked.length > 0 ? nonWatermarked : formats;
+  return [...pool].sort((a, b) => {
+    const score = (format: RawFormat) =>
+      getQualityHeight(format) * 10 +
+      (format.vcodec?.startsWith('avc1') ? 4 : 0) +
+      (format.acodec && format.acodec !== 'none' ? 2 : 0) +
+      (format.tbr ?? 0) / 10_000;
+    return score(b) - score(a);
+  })[0];
+}
+
+function normalizeInspect(raw: RawInfo, sourceUrl: URL, durationSeconds: number): InspectResultData {
+  const platform = platformFromUrl(sourceUrl);
+  const extractorKey = (raw.extractor_key ?? '').toLowerCase();
+  const isSingleBestPlatform =
+    extractorKey === 'tiktok' ||
+    extractorKey === 'instagram' ||
+    (!extractorKey && (platform === 'tiktok' || platform === 'instagram'));
+
+  const videoCandidates = (raw.formats ?? []).filter(
+    (format) =>
+      Boolean(format.format_id) &&
+      (format.ext === 'mp4' || format.ext === 'm4v') &&
+      Boolean(format.vcodec && format.vcodec !== 'none') &&
+      Boolean(format.height && format.height > 0),
+  );
+
+  const toVideoFormat = (format: RawFormat): VideoFormat => {
+    const height = format.height ?? 0;
+    const width = format.width || Math.round((height * 16) / 9);
+    const qualityHeight = getQualityHeight(format);
+    return {
+      type: 'video',
+      formatId: format.format_id as string,
+      label: `${qualityHeight ? `${qualityHeight}p` : 'Video'} MP4`,
+      resolution: width && height ? `${width}×${height}` : 'Tidak diketahui',
+      ext: 'mp4',
+      approxSizeBytes: estimateBytes(format, durationSeconds),
+    };
+  };
+
+  let videoFormats: VideoFormat[];
+  if (isSingleBestPlatform) {
+    const bestRaw = pickBestSingleFormat(videoCandidates);
+    videoFormats = bestRaw ? [toVideoFormat(bestRaw)] : [];
+  } else {
+    const uniqueVideos = uniqueByHeight(videoCandidates);
+    const cappedVideos = uniqueVideos.filter((format) => getQualityHeight(format) <= 1080);
+    const selectedVideos = cappedVideos.length > 0 ? cappedVideos : uniqueVideos;
+    videoFormats = selectedVideos.map(toVideoFormat);
+  }
+
+  if (videoFormats.length === 0 && raw.format_id) {
+    videoFormats = [
+      {
+        type: 'video',
+        formatId: raw.format_id,
+        label: 'Video MP4',
+        resolution: 'Tidak diketahui',
+        ext: 'mp4',
+        approxSizeBytes: 0,
+      },
+    ];
+  }
+
+  if (videoFormats.length === 0) {
+    throw new MediaError('Format video tidak tersedia untuk tautan ini.', 422);
+  }
+
+  const preferred1080 = videoFormats.find((format) => format.label.startsWith('1080p'));
+  const preferred720 = videoFormats.find((format) => format.label.startsWith('720p'));
+  const highestVideo = videoFormats[videoFormats.length - 1];
+  const recommendedFormat = isSingleBestPlatform
+    ? videoFormats[0]
+    : (preferred1080 ?? preferred720 ?? highestVideo);
+
+  const audioFormat: AudioFormat = {
+    type: 'audio',
+    formatId: 'mp3-320',
+    label: 'MP3 320kbps',
+    resolution: 'Audio',
+    ext: 'mp3',
+    approxSizeBytes: durationSeconds > 0 ? Math.round((320_000 * durationSeconds) / 8) : 0,
+  };
+
+  // URL CDN langsung hanya dipakai untuk pratinjau TikTok/Instagram.
+  // Tautan YouTube memakai signature khusus pemutar sehingga tidak cocok di <video>.
+  // Utamakan stream MP4 (H.264/avc1 + AAC/mp4a) agar kompatibel di Safari iOS & Android.
+  const previewUrl =
+    platform === 'youtube'
+      ? undefined
+      : videoCandidates
+          .filter((format) => typeof format.url === 'string' && format.url.startsWith('https://'))
+          .sort((a, b) => {
+            const score = (format: RawFormat) =>
+              (format.acodec && format.acodec !== 'none' ? 10 : 0) +
+              (format.vcodec?.startsWith('avc1') ? 4 : 0) +
+              (format.acodec?.startsWith('mp4a') ? 2 : 0);
+            return score(b) - score(a);
+          })[0]?.url;
+
+  return {
+    platform,
+    title: (raw.title || 'Video tanpa judul').trim(),
+    author: (raw.uploader || raw.channel || raw.creator || 'Tidak diketahui').trim(),
+    durationSeconds: Math.max(0, Math.round(Number(raw.duration) || 0)),
+    thumbnailUrl: raw.thumbnail || '',
+    ...(previewUrl ? { previewUrl } : {}),
+    recommendedFormat,
+    availableFormats: isSingleBestPlatform ? [recommendedFormat] : [...videoFormats, audioFormat],
+  };
+}
+
+export async function inspectMedia(url: URL, signal?: AbortSignal): Promise<InspectResultData> {
+  const args = ['--dump-single-json', '--skip-download', ...commonYtdlpArgs(url), url.toString()];
+  const result = await runYtdlpWithRetry(args, {
+    timeoutMs: INSPECT_TIMEOUT_MS,
+    fallbackMessage: 'Metadata video tidak dapat diambil. Coba lagi.',
+    signal,
+  });
+
+  let raw: RawInfo;
+  try {
+    raw = parseInspectJson(result.stdout);
+  } catch {
+    const stderr = result.stderr.trim();
+    console.error('[yt-dlp] Exit 0 tetapi stdout tidak berisi JSON yang valid.');
+    if (stderr) console.error(stderr.slice(-MAX_LOGGED_STDERR_CHARS));
+    console.error('[yt-dlp] Preview stdout:', result.stdout.trim().slice(0, 1_000));
+    throw mediaErrorFromOutput(stderr, 'Metadata video tidak dapat dibaca. Coba tautan lain.');
+  }
+
+  const durationSeconds = Math.max(0, Math.round(Number(raw.duration) || 0));
+  return normalizeInspect(raw, url, durationSeconds);
+}
+
+export function sanitizeFilename(title: string, extension: string): string {
+  const cleaned = title
+    .replace(/[\\/:*?"<>|]/g, ' ')
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[.\s]+|[.\s]+$/g, '')
+    .slice(0, 120)
+    .trim();
+
+  return `${cleaned || 'mediavault'}${extension.startsWith('.') ? extension : `.${extension}`}`;
+}
+
+export async function createDownloadDirectory(): Promise<string> {
+  return mkdtemp(path.join(os.tmpdir(), 'mediavault-'));
+}
+
+export async function removeDownloadDirectory(directory: string): Promise<void> {
+  await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+}
+
+export interface DownloadOptions {
+  url: URL;
+  mode: 'hd' | 'mp3';
+  formatId?: string;
+  forPreview?: boolean;
+  directory: string;
+  signal?: AbortSignal;
+}
+
+export async function downloadToDirectory(options: DownloadOptions): Promise<string> {
+  const template = path.join(options.directory, 'media.%(ext)s');
+  const args = [...commonYtdlpArgs(options.url), '--no-mtime', '--no-part'];
+
+  if (options.mode === 'mp3') {
+    args.push('-x', '--audio-format', 'mp3', '--audio-quality', '320K');
+  } else if (options.forPreview) {
+    // Pratinjau iOS Safari & Android Chrome wajib mengutamakan H.264 (avc1) + AAC (mp4a) dalam MP4.
+    const previewSelector =
+      'bestvideo[height<=720][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a][acodec^=mp4a]/' +
+      'best[height<=720][ext=mp4][vcodec^=avc1][acodec^=mp4a]/' +
+      'bestvideo[height<=720][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/' +
+      'bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/' +
+      'best[height<=720][ext=mp4]/best[height<=720]/best';
+    args.push(
+      '-f',
+      previewSelector,
+      '--merge-output-format',
+      'mp4',
+      '--remux-video',
+      'mp4',
+      '--postprocessor-args',
+      'ffmpeg:-movflags +faststart',
+    );
+  } else {
+    let selector = 'bestvideo+bestaudio/best';
+    if (options.formatId) {
+      const resMatch = /^res-(\d+)$/.exec(options.formatId);
+      if (resMatch) {
+        const maxHeight = resMatch[1];
+        selector = `bestvideo[height<=${maxHeight}][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[height<=${maxHeight}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${maxHeight}]+bestaudio/best[height<=${maxHeight}]/best`;
+      } else {
+        selector = `${options.formatId}+bestaudio[ext=m4a]/${options.formatId}+bestaudio/${options.formatId}/best[ext=mp4]/best`;
+      }
+    }
+    args.push(
+      '-f',
+      selector,
+      '--merge-output-format',
+      'mp4',
+      '--remux-video',
+      'mp4',
+    );
+  }
+
+  args.push('-o', template, options.url.toString());
+
+  await runYtdlpWithRetry(args, {
+    timeoutMs: DOWNLOAD_TIMEOUT_MS,
+    fallbackMessage: 'Unduhan gagal diproses. Coba lagi.',
+    signal: options.signal,
+    cleanup: async () => {
+      // Hapus sisa file dari percobaan sebelumnya agar tidak terbaca sebagai hasil unduhan.
+      const leftover = await readdir(options.directory).catch(() => [] as string[]);
+      await Promise.all(
+        leftover
+          .filter((file) => file.startsWith('media.'))
+          .map((file) => rm(path.join(options.directory, file), { force: true }).catch(() => undefined)),
+      );
+    },
+  });
+
+  const expectedExt = options.mode === 'mp3' ? '.mp3' : '.mp4';
+  const files = (await readdir(options.directory)).filter(
+    (file) => file.endsWith(expectedExt) && !file.endsWith('.part'),
+  );
+
+  if (files.length === 0) {
+    throw new MediaError('File hasil unduhan tidak ditemukan. Coba lagi.', 502);
+  }
+
+  const filePath = path.join(options.directory, files[0]);
+  const fileInfo = await stat(filePath);
+  if (!fileInfo.isFile() || fileInfo.size === 0) {
+    throw new MediaError('File hasil unduhan kosong. Coba lagi.', 502);
+  }
+
+  return filePath;
+}
