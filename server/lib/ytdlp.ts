@@ -70,10 +70,13 @@ interface RetryOptions {
 
 async function runYtdlpWithRetry(args: string[], options: RetryOptions): Promise<ProcessResult> {
   let lastError: MediaError | undefined;
+  const ytdlpBin = process.env.YTDLP_BIN?.trim();
+  const command = ytdlpBin || 'python';
+  const commandArgs = ytdlpBin ? args : ['-m', 'yt_dlp', ...args];
 
   for (let attempt = 1; attempt <= NETWORK_ATTEMPTS; attempt += 1) {
     try {
-      return await runProcess('python', ['-m', 'yt_dlp', ...args], {
+      return await runProcess(command, commandArgs, {
         timeoutMs: options.timeoutMs,
         signal: options.signal,
       });

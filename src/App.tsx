@@ -1,0 +1,631 @@
+﻿import { useEffect, useRef, useState } from 'react';
+import { BatchQueue } from './components/BatchQueue';
+import { HistoryTable } from './components/HistoryTable';
+import { ResultCard } from './components/ResultCard';
+import { TopBar, type ThemeMode } from './components/TopBar';
+import { UrlInput } from './components/UrlInput';
+import { BACKEND_UNREACHABLE_MESSAGE, getApiUrl, isBackendUnreachableMessage } from './lib/api';
+import {
+  buildDirectDownloadUrl,
+  DownloadError,
+  requestEditedDownload,
+  triggerDirectDownload,
+} from './lib/download';
+import { formatBytes, sanitizeFilename } from './lib/format';
+import { extractUrlsFromText } from './lib/url';
+import {
+  addHistory,
+  clearHistory,
+  createHistoryItem,
+  getHistory,
+  getPrefs,
+  HISTORY_EVENT,
+  setPrefs,
+} from './lib/history';
+import type {
+  DownloadUiState,
+  MediaInspectResult,
+  Platform,
+  QueueItem,
+  VideoEditOptions,
+  VideoFormat,
+  WorkspacePreferences,
+} from './lib/types';
+
+function createQueueId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+interface DownloadSource {
+  sourceUrl: string;
+  platform: Platform;
+  title: string;
+  author: string;
+  thumbnailUrl: string;
+}
+
+interface LastAttempt {
+  source: DownloadSource;
+  mode: 'hd' | 'mp3' | 'edited';
+  formatId?: string;
+  formatLabel: string;
+  edits?: VideoEditOptions;
+}
+
+interface InspectError {
+  message: string;
+  detail?: string;
+}
+
+function getInitialTheme(): ThemeMode {
+  try {
+    const saved = window.localStorage.getItem('mv_theme');
+    if (saved === 'dark' || saved === 'light') return saved;
+    if (
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches
+    ) {
+      return 'dark';
+    }
+  } catch {
+    // Abaikan kegagalan akses localStorage.
+  }
+  return 'light';
+}
+
+export default function App() {
+  const [url, setUrl] = useState('');
+  const [prefs, setPrefsState] = useState<WorkspacePreferences>(() => getPrefs());
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<InspectError | null>(null);
+  const [queue, setQueue] = useState<QueueItem[]>([]);
+  const [result, setResult] = useState<MediaInspectResult | null>(null);
+  const [selectedFormatId, setSelectedFormatId] = useState<string | null>(null);
+  const [downloadState, setDownloadState] = useState<DownloadUiState>({ status: 'idle' });
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [historyCount, setHistoryCount] = useState(0);
+  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+  const downloadInFlight = useRef(false);
+  const editorOpenRef = useRef(false);
+  const editAbortControllerRef = useRef<AbortController | null>(null);
+  const lastAttempt = useRef<LastAttempt | null>(null);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      window.localStorage.setItem('mv_theme', theme);
+    } catch {
+      // Abaikan kegagalan penyimpanan.
+    }
+  }, [theme]);
+
+  const handleToggleTheme = () => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  };
+
+  useEffect(() => {
+    editorOpenRef.current = editorOpen;
+  }, [editorOpen]);
+
+  useEffect(() => {
+    const syncHistoryCount = () => setHistoryCount(getHistory().length);
+    syncHistoryCount();
+    window.addEventListener(HISTORY_EVENT, syncHistoryCount);
+    window.addEventListener('storage', syncHistoryCount);
+    return () => {
+      window.removeEventListener(HISTORY_EVENT, syncHistoryCount);
+      window.removeEventListener('storage', syncHistoryCount);
+    };
+  }, []);
+
+  const selectedFormat: VideoFormat | null =
+    result?.availableFormats.find(
+      (format): format is VideoFormat =>
+        format.type === 'video' && format.formatId === selectedFormatId,
+    ) ?? result?.recommendedFormat ?? null;
+
+  function startDownload(
+    source: DownloadSource,
+    mode: 'hd' | 'mp3',
+    formatId: string | undefined,
+    formatLabel: string,
+    approxSizeBytes = 0,
+  ) {
+    if (downloadInFlight.current) return;
+
+    lastAttempt.current = { source, mode, formatId, formatLabel };
+    const downloadUrl = buildDirectDownloadUrl({ sourceUrl: source.sourceUrl, mode, formatId });
+    const filename = sanitizeFilename(source.title, mode === 'mp3' ? '.mp3' : '.mp4');
+
+    triggerDirectDownload(downloadUrl, filename);
+    addHistory(
+      createHistoryItem({
+        sourceUrl: source.sourceUrl,
+        platform: source.platform,
+        title: source.title,
+        author: source.author,
+        thumbnailUrl: source.thumbnailUrl,
+        formatLabel,
+        fileSizeLabel: formatBytes(approxSizeBytes),
+      }),
+    );
+    setDownloadState({ status: 'done', mode, downloadUrl, filename });
+  }
+
+  async function startEditedDownload(
+    source: DownloadSource,
+    formatId: string | undefined,
+    formatLabel: string,
+    edits: VideoEditOptions,
+  ) {
+    if (downloadInFlight.current) return;
+
+    const controller = new AbortController();
+    editAbortControllerRef.current = controller;
+    downloadInFlight.current = true;
+    lastAttempt.current = { source, mode: 'edited', formatId, formatLabel, edits };
+    setDownloadState({ status: 'downloading', mode: 'edited', stage: 'preparing', progress: 0 });
+
+    try {
+      const ready = await requestEditedDownload({
+        sourceUrl: source.sourceUrl,
+        formatId,
+        edits,
+        signal: controller.signal,
+        onProgress: (stage, progress) => {
+          setDownloadState((prev) =>
+            prev.status === 'downloading' && prev.mode === 'edited'
+              ? { ...prev, stage, progress }
+              : prev,
+          );
+        },
+      });
+      triggerDirectDownload(ready.downloadUrl, ready.filename);
+      const editedLabel =
+        edits.outputFormat === 'mp3'
+          ? '320kbps MP3 (Edited)'
+          : edits.outputFormat === 'original'
+            ? `${formatLabel} (Edited)`
+            : `${edits.outputFormat} MP4 (Edited)`;
+      addHistory(
+        createHistoryItem({
+          sourceUrl: source.sourceUrl,
+          platform: source.platform,
+          title: source.title,
+          author: source.author,
+          thumbnailUrl: source.thumbnailUrl,
+          formatLabel: editedLabel,
+          fileSizeLabel: '-',
+        }),
+      );
+      setDownloadState({
+        status: 'done',
+        mode: 'edited',
+        downloadUrl: ready.downloadUrl,
+        filename: ready.filename,
+      });
+    } catch (downloadError) {
+      if (downloadError instanceof DownloadError && downloadError.status === 499) {
+        setDownloadState({ status: 'idle' });
+      } else {
+        setDownloadState({
+          status: 'failed',
+          mode: 'edited',
+          error:
+            downloadError instanceof DownloadError
+              ? downloadError.message
+              : 'Proses edit video gagal. Coba lagi beberapa saat lagi.',
+        });
+      }
+    } finally {
+      if (editAbortControllerRef.current === controller) {
+        editAbortControllerRef.current = null;
+      }
+      downloadInFlight.current = false;
+    }
+  }
+
+  const updateQueueItem = (id: string, patch: Partial<QueueItem>) => {
+    setQueue((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  };
+
+  async function inspectSingleUrl(targetUrl: string): Promise<MediaInspectResult> {
+    let response: Response;
+    try {
+      response = await fetch(getApiUrl('/api/inspect'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: targetUrl }),
+      });
+    } catch {
+      throw new Error(BACKEND_UNREACHABLE_MESSAGE);
+    }
+
+    let payload:
+      | (MediaInspectResult & { error?: string; detail?: string })
+      | { error?: string; detail?: string }
+      | null = null;
+    try {
+      payload = (await response.json()) as MediaInspectResult & { error?: string; detail?: string };
+    } catch {
+      payload = null;
+    }
+
+    if (!response.ok) {
+      if (!payload && response.status >= 502 && response.status <= 504) {
+        throw new Error(BACKEND_UNREACHABLE_MESSAGE);
+      }
+
+      const backendError = payload && 'error' in payload ? payload.error : undefined;
+      const backendDetail = payload && 'detail' in payload ? payload.detail : undefined;
+      const failure = new Error(
+        backendError ?? `Server mengembalikan HTTP ${response.status} tanpa detail error.`,
+      ) as Error & { detail?: string };
+      failure.detail = backendDetail;
+      throw failure;
+    }
+
+    return payload as MediaInspectResult;
+  }
+
+  async function processQueueItems(itemsToProcess: QueueItem[]) {
+    if (itemsToProcess.length === 0) return;
+    setLoading(true);
+    setError(null);
+
+    try {
+      for (const item of itemsToProcess) {
+        updateQueueItem(item.id, { status: 'inspecting', error: undefined });
+
+        try {
+          const data = await inspectSingleUrl(item.url);
+          updateQueueItem(item.id, {
+            title: data.title,
+            author: data.author,
+            platform: data.platform,
+            formatLabel: data.recommendedFormat.label,
+            result: data,
+          });
+
+          setResult(data);
+          setSelectedFormatId(data.recommendedFormat.formatId);
+
+          if (prefs.autoDownloadHd && !editorOpenRef.current) {
+            const formatId = data.platform === 'youtube' ? data.recommendedFormat.formatId : undefined;
+            const downloadUrl = buildDirectDownloadUrl({
+              sourceUrl: data.sourceUrl,
+              mode: 'hd',
+              formatId,
+            });
+            const filename = sanitizeFilename(data.title, '.mp4');
+            triggerDirectDownload(downloadUrl, filename);
+            addHistory(
+              createHistoryItem({
+                sourceUrl: data.sourceUrl,
+                platform: data.platform,
+                title: data.title,
+                author: data.author,
+                thumbnailUrl: data.thumbnailUrl,
+                formatLabel: data.recommendedFormat.label,
+                fileSizeLabel: formatBytes(data.recommendedFormat.approxSizeBytes),
+              }),
+            );
+            setDownloadState({ status: 'done', mode: 'hd', downloadUrl, filename });
+          }
+
+          updateQueueItem(item.id, { status: 'done' });
+        } catch (itemError) {
+          const message =
+            itemError instanceof DownloadError || itemError instanceof Error
+              ? itemError.message
+              : 'Terjadi kesalahan tak terduga saat memproses tautan.';
+          if (isBackendUnreachableMessage(message)) {
+            setError({ message });
+          }
+          updateQueueItem(item.id, { status: 'failed', error: message });
+        }
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const handleInspect = async () => {
+    if (loading) return;
+    const urls = extractUrlsFromText(url);
+
+    if (urls.length === 0) {
+      setError({ message: 'Masukkan minimal satu tautan video terlebih dahulu.' });
+      return;
+    }
+
+    const newItems: QueueItem[] = urls.map((targetUrl) => ({
+      id: createQueueId(),
+      url: targetUrl,
+      status: 'pending',
+    }));
+
+    setError(null);
+    setResult(null);
+    setSelectedFormatId(null);
+    setEditorOpen(false);
+    setDownloadState({ status: 'idle' });
+    setQueue(newItems);
+
+    await processQueueItems(newItems);
+  };
+
+  const handleSelectQueueItem = (selectedResult: MediaInspectResult) => {
+    setResult(selectedResult);
+    setSelectedFormatId(selectedResult.recommendedFormat.formatId);
+    setEditorOpen(false);
+    if (downloadState.status !== 'downloading') {
+      setDownloadState({ status: 'idle' });
+    }
+  };
+
+  const handleRetryQueueItem = (id: string) => {
+    if (loading) return;
+    const target = queue.find((item) => item.id === id);
+    if (!target) return;
+    const resetItem: QueueItem = { ...target, status: 'pending', error: undefined };
+    setQueue((prev) => prev.map((item) => (item.id === id ? resetItem : item)));
+    void processQueueItems([resetItem]);
+  };
+
+  const handleRetryFailed = () => {
+    if (loading) return;
+    const failedItems = queue
+      .filter((item) => item.status === 'failed')
+      .map((item) => ({ ...item, status: 'pending' as const, error: undefined }));
+    if (failedItems.length === 0) return;
+    setQueue((prev) =>
+      prev.map((item) =>
+        item.status === 'failed' ? { ...item, status: 'pending', error: undefined } : item,
+      ),
+    );
+    void processQueueItems(failedItems);
+  };
+
+  const handleClearDone = () => {
+    if (loading) return;
+    setQueue((prev) => prev.filter((item) => item.status !== 'done'));
+  };
+
+  const handleClearQueue = () => {
+    if (loading) return;
+    setQueue([]);
+  };
+
+  const handleAutoDownloadChange = (value: boolean) => {
+    setPrefsState(setPrefs({ autoDownloadHd: value }));
+  };
+
+  const handleSelectFormat = (formatId: string) => {
+    setSelectedFormatId(formatId);
+    if (downloadState.status !== 'downloading') {
+      setDownloadState({ status: 'idle' });
+    }
+  };
+
+  const handleDownloadVideo = () => {
+    if (!result || !selectedFormat) return;
+    const formatId = result.platform === 'youtube' ? selectedFormat.formatId : undefined;
+    const formatLabel =
+      result.platform === 'youtube' ? selectedFormat.label : 'Kualitas HD (Otomatis)';
+    startDownload(result, 'hd', formatId, formatLabel, selectedFormat.approxSizeBytes);
+  };
+
+  const handleDownloadMp3 = () => {
+    if (!result) return;
+    const audioFormat = result.availableFormats.find((format) => format.type === 'audio');
+    startDownload(result, 'mp3', undefined, '320kbps MP3', audioFormat?.approxSizeBytes ?? 0);
+  };
+
+  const handleToggleEditor = () => {
+    setEditorOpen((prev) => !prev);
+  };
+
+  const handleDownloadEdited = (edits: VideoEditOptions) => {
+    if (!result || !selectedFormat) return;
+    const formatId = result.platform === 'youtube' ? selectedFormat.formatId : undefined;
+    const formatLabel =
+      result.platform === 'youtube' ? selectedFormat.label : 'Kualitas HD (Otomatis)';
+    void startEditedDownload(result, formatId, formatLabel, edits);
+  };
+
+  const handleCancelEdited = () => {
+    editAbortControllerRef.current?.abort();
+  };
+
+  const handleRetryDownload = () => {
+    const attempt = lastAttempt.current;
+    if (!attempt) return;
+    if (attempt.mode === 'edited' && attempt.edits) {
+      void startEditedDownload(attempt.source, attempt.formatId, attempt.formatLabel, attempt.edits);
+      return;
+    }
+    if (attempt.mode !== 'edited') {
+      void startDownload(attempt.source, attempt.mode, attempt.formatId, attempt.formatLabel);
+    }
+  };
+
+  const handleClearHistory = () => {
+    if (historyCount === 0) return;
+    if (window.confirm('Hapus seluruh riwayat unduhan dari perangkat ini?')) {
+      clearHistory();
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[var(--background)] text-[var(--text-primary)] transition-colors">
+      <TopBar
+        historyCount={historyCount}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        onClearHistory={handleClearHistory}
+      />
+
+      <main className="mx-auto max-w-6xl px-4 md:px-6">
+          <section id="pengunduh" className="scroll-mt-28">
+            <div className="pt-10 pb-8 md:pt-16 md:pb-10">
+              <div className="max-w-3xl">
+                <p className="mono text-xs font-medium uppercase tracking-[0.08em] text-[var(--text-secondary)]">
+                  Pengunduh video · HD & MP3
+                </p>
+                <h1 className="mt-3 text-balance text-[clamp(2rem,5vw,3.25rem)] font-bold leading-[1.08] tracking-[-0.035em] text-[var(--text-primary)]">
+                  Unduh video HD. Simpan audio MP3.
+                </h1>
+                <p className="mt-4 max-w-2xl text-[15px] leading-7 text-[var(--text-secondary)] md:text-base">
+                  Tempel satu tautan publik dari YouTube, TikTok, atau Instagram. Metadata diperiksa
+                  sebelum file diunduh, dan riwayat tersimpan lokal di perangkat ini.
+                </p>
+              </div>
+
+              <div className="mt-7">
+                <UrlInput
+                  url={url}
+                  loading={loading}
+                  autoDownloadHd={prefs.autoDownloadHd}
+                  errorMessage={error?.message ?? null}
+                  errorDetail={error?.detail ?? null}
+                  onUrlChange={setUrl}
+                  onInspect={() => void handleInspect()}
+                  onAutoDownloadChange={handleAutoDownloadChange}
+                />
+              </div>
+            </div>
+
+            <BatchQueue
+              items={queue}
+              processing={loading}
+              activeResultId={result?.id ?? null}
+              onSelectItem={handleSelectQueueItem}
+              onRetryItem={handleRetryQueueItem}
+              onRetryFailed={handleRetryFailed}
+              onClearDone={handleClearDone}
+              onClearAll={handleClearQueue}
+            />
+
+            {loading && !result ? (
+              <div className="surface-card mt-6 p-5 md:p-6" aria-busy="true">
+                <span className="sr-only">Membaca metadata video…</span>
+                <div className="grid gap-5 md:grid-cols-[280px_1fr]">
+                  <div className="skeleton aspect-video w-full md:aspect-auto md:h-full md:min-h-[180px]" />
+                  <div className="space-y-3">
+                    <div className="skeleton h-3 w-32" />
+                    <div className="skeleton h-6 w-4/5" />
+                    <div className="skeleton h-4 w-1/3" />
+                    <div className="skeleton h-3 w-2/3" />
+                    <div className="flex gap-3 pt-5">
+                      <div className="skeleton h-10 w-36" />
+                      <div className="skeleton h-10 w-36" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            {result && selectedFormat ? (
+              <ResultCard
+                result={result}
+                selectedFormat={selectedFormat}
+                downloadState={downloadState}
+                autoDownloadHd={prefs.autoDownloadHd}
+                editorOpen={editorOpen}
+                onToggleEditor={handleToggleEditor}
+                onSelectFormat={handleSelectFormat}
+                onDownloadVideo={handleDownloadVideo}
+                onDownloadMp3={handleDownloadMp3}
+                onDownloadEdited={handleDownloadEdited}
+                onCancelEdited={handleCancelEdited}
+                onRetry={handleRetryDownload}
+              />
+            ) : null}
+          </section>
+
+          <section
+            id="platform"
+            className="mt-16 scroll-mt-28 border-t border-[var(--border)] pt-8 md:mt-20"
+          >
+          <div className="flex flex-wrap items-baseline justify-between gap-3">
+            <h2 className="text-xl font-semibold tracking-[-0.02em] text-[var(--text-primary)]">Platform</h2>
+            <p className="mono text-xs text-[var(--text-secondary)]">03 sumber didukung</p>
+          </div>
+          <div className="mt-5 grid gap-6 sm:grid-cols-3">
+            <div>
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">YouTube</h3>
+              <p className="mt-1.5 text-sm leading-6 text-[var(--text-secondary)]">
+                Video publik dan Shorts, termasuk tautan youtu.be.
+              </p>
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">TikTok</h3>
+              <p className="mt-1.5 text-sm leading-6 text-[var(--text-secondary)]">
+                Tautan video tunggal, termasuk domain vm. dan vt.
+              </p>
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">Instagram</h3>
+              <p className="mt-1.5 text-sm leading-6 text-[var(--text-secondary)]">
+                Postingan video publik dengan tautan langsung.
+              </p>
+            </div>
+          </div>
+          <p className="mt-5 text-xs leading-5 text-[var(--text-secondary)]">
+            Konten privat, login, atau yang dibatasi platform tidak dapat diproses.
+          </p>
+        </section>
+
+        <section id="riwayat" className="mt-16 scroll-mt-28 md:mt-20">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-semibold tracking-[-0.02em] text-[var(--text-primary)]">Riwayat</h2>
+              <p className="mt-1.5 text-sm text-[var(--text-secondary)]">
+                Maksimal 100 unduhan terbaru, hanya di perangkat ini.
+              </p>
+            </div>
+            <p className="mono text-xs text-[var(--text-secondary)]">{historyCount} entri tersimpan</p>
+          </div>
+          <HistoryTable />
+        </section>
+
+        <section id="panduan" className="mt-16 scroll-mt-28 border-t border-[var(--border)] pt-8 md:mt-20">
+          <h2 className="text-xl font-semibold tracking-[-0.02em] text-[var(--text-primary)]">Panduan</h2>
+          <ol className="mt-5 grid gap-6 sm:grid-cols-3">
+            <li className="border-t border-[var(--border)] pt-3">
+              <p className="mono text-xs text-[var(--text-secondary)]">01</p>
+              <h3 className="mt-2 text-sm font-semibold text-[var(--text-primary)]">Tempel tautan</h3>
+              <p className="mt-1.5 text-sm leading-6 text-[var(--text-secondary)]">
+                Gunakan tombol Tempel atau tempel langsung di kolom input.
+              </p>
+            </li>
+            <li className="border-t border-[var(--border)] pt-3">
+              <p className="mono text-xs text-[var(--text-secondary)]">02</p>
+              <h3 className="mt-2 text-sm font-semibold text-[var(--text-primary)]">Periksa metadata</h3>
+              <p className="mt-1.5 text-sm leading-6 text-[var(--text-secondary)]">
+                Judul, durasi, resolusi, dan perkiraan ukuran tampil sebelum unduhan.
+              </p>
+            </li>
+            <li className="border-t border-[var(--border)] pt-3">
+              <p className="mono text-xs text-[var(--text-secondary)]">03</p>
+              <h3 className="mt-2 text-sm font-semibold text-[var(--text-primary)]">Unduh HD atau MP3</h3>
+              <p className="mt-1.5 text-sm leading-6 text-[var(--text-secondary)]">
+                Unduh HD otomatis dapat dimatikan kapan saja dari area pengunduh.
+              </p>
+            </li>
+          </ol>
+        </section>
+
+        <footer className="mt-16 flex flex-col gap-2 border-t border-[var(--border)] py-6 text-xs text-[var(--text-secondary)] sm:flex-row sm:items-center sm:justify-between">
+          <p>MediaVault Studio · Utilitas unduhan lokal</p>
+          <p>Unduh hanya konten yang Anda berhak simpan.</p>
+        </footer>
+      </main>
+    </div>
+  );
+}
+

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-label="Media tidak tersedia">
+  <rect width="1280" height="720" fill="#F1F5F9"/>
+  <rect x="540" y="300" width="200" height="130" rx="10" fill="none" stroke="#94A3B8" stroke-width="8"/>
+  <path d="M600 340v50l44-25z" fill="#94A3B8"/>
+  <path d="M490 430h300" stroke="#CBD5E1" stroke-width="8" stroke-linecap="round"/>
+</svg>

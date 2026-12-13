@@ -14,9 +14,13 @@ const execFileAsync = promisify(execFile);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const PORT = Number(process.env.PORT || 3001);
-const HOST = process.env.HOST || '127.0.0.1';
-const DEFAULT_CORS_ORIGINS = ['https://hamdaniyiy-0.github.io', 'http://localhost:5173'];
+const PORT = Number(process.env.PORT) || 3001;
+const HOST = process.env.HOST || '0.0.0.0';
+const DEFAULT_CORS_ORIGINS = [
+  'https://down.hammp3.web.id',
+  'https://hamdaniyiy-0.github.io',
+  'http://localhost:5173',
+];
 const ALLOWED_CORS_ORIGINS = (process.env.CORS_ORIGIN || DEFAULT_CORS_ORIGINS.join(','))
   .split(',')
   .map((origin) => origin.trim().replace(/\/+$/, ''))
@@ -107,7 +111,12 @@ const distDirectory = path.resolve(__dirname, '../dist');
 if (fs.existsSync(distDirectory)) {
   app.use(express.static(distDirectory));
   app.get('*', (req, res, next) => {
-    if (req.path.startsWith('/api/')) {
+    if (
+      req.path === '/api' ||
+      req.path.startsWith('/api/') ||
+      req.path.startsWith('/assets/') ||
+      /\.[a-zA-Z0-9]{1,8}$/.test(req.path)
+    ) {
       next();
       return;
     }
