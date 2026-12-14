@@ -5,7 +5,7 @@ const HOSTS: Record<string, Platform> = {
   'youtube.com': 'youtube',
   'www.youtube.com': 'youtube',
   'm.youtube.com': 'youtube',
-  'music.youtube.com': 'youtube',
+  'music.youtube.com': 'youtube-music',
   'youtu.be': 'youtube',
   'tiktok.com': 'tiktok',
   'www.tiktok.com': 'tiktok',
@@ -15,6 +15,9 @@ const HOSTS: Record<string, Platform> = {
   'instagram.com': 'instagram',
   'www.instagram.com': 'instagram',
   'instagr.am': 'instagram',
+  'open.spotify.com': 'spotify',
+  'spotify.link': 'spotify',
+  'www.spotify.link': 'spotify',
 };
 
 export function detectPlatform(rawUrl: string): Platform | null {
@@ -30,8 +33,10 @@ export function detectPlatform(rawUrl: string): Platform | null {
 
 export const PLATFORM_LABELS: Record<Platform, string> = {
   youtube: 'YouTube',
+  'youtube-music': 'YouTube Music',
   tiktok: 'TikTok',
   instagram: 'Instagram',
+  spotify: 'Spotify',
 };
 
 export function platformLabel(platform: Platform): string {

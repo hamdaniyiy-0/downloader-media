@@ -1,6 +1,7 @@
 ﻿import { useEffect, useRef, useState } from 'react';
 import { BatchQueue } from './components/BatchQueue';
 import { HistoryTable } from './components/HistoryTable';
+import { MusicResultCard } from './components/MusicResultCard';
 import { PlaylistPicker } from './components/PlaylistPicker';
 import { ResultCard } from './components/ResultCard';
 import { TopBar, type ThemeMode } from './components/TopBar';
@@ -13,7 +14,7 @@ import {
   triggerDirectDownload,
 } from './lib/download';
 import { formatBytes, sanitizeFilename } from './lib/format';
-import { extractUrlsFromText, isYouTubePlaylistUrl } from './lib/url';
+import { extractUrlsFromText, isCollectionUrl } from './lib/url';
 import { fetchPlaylist } from './lib/playlist';
 import {
   addHistory,
@@ -173,11 +174,24 @@ export default function App() {
     }
   };
 
-  const selectedFormat: VideoFormat | null =
-    result?.availableFormats.find(
-      (format): format is VideoFormat =>
-        format.type === 'video' && format.formatId === selectedFormatId,
-    ) ?? result?.recommendedFormat ?? null;
+  const selectedFormat: VideoFormat | null = result
+    ? (result.availableFormats.find(
+        (format): format is VideoFormat =>
+          format.type === 'video' && format.formatId === selectedFormatId,
+      ) ??
+        (result.recommendedFormat.type === 'video'
+          ? result.recommendedFormat
+          : result.availableFormats.find(
+              (format): format is VideoFormat => format.type === 'video',
+            )) ??
+        null)
+    : null;
+
+  const isMusicResult =
+    Boolean(result) &&
+    (result?.mediaType === 'audio' ||
+      result?.platform === 'spotify' ||
+      result?.platform === 'youtube-music');
 
   function startDownload(
     source: DownloadSource,
@@ -350,13 +364,22 @@ export default function App() {
           setSelectedFormatId(data.recommendedFormat.formatId);
 
           if (prefs.autoDownloadHd && !editorOpenRef.current && data.mediaType !== 'images') {
-            const formatId = data.platform === 'youtube' ? data.recommendedFormat.formatId : undefined;
+            const wantsMp3 =
+              data.mediaType === 'audio' ||
+              data.platform === 'spotify' ||
+              data.platform === 'youtube-music';
+            const mode = wantsMp3 ? 'mp3' : 'hd';
+            const formatId =
+              data.platform === 'youtube' && data.recommendedFormat.type === 'video'
+                ? data.recommendedFormat.formatId
+                : undefined;
             const downloadUrl = buildDirectDownloadUrl({
               sourceUrl: data.sourceUrl,
-              mode: 'hd',
+              mode,
               formatId,
             });
-            const filename = sanitizeFilename(data.title, '.mp4');
+            const formatLabel = wantsMp3 ? 'MP3 320kbps + Cover' : data.recommendedFormat.label;
+            const filename = sanitizeFilename(data.title, wantsMp3 ? '.mp3' : '.mp4');
             triggerDirectDownload(downloadUrl, filename);
             addHistory(
               createHistoryItem({
@@ -365,11 +388,11 @@ export default function App() {
                 title: data.title,
                 author: data.author,
                 thumbnailUrl: data.thumbnailUrl,
-                formatLabel: data.recommendedFormat.label,
+                formatLabel,
                 fileSizeLabel: formatBytes(data.recommendedFormat.approxSizeBytes),
               }),
             );
-            setDownloadState({ status: 'done', mode: 'hd', downloadUrl, filename });
+            setDownloadState({ status: 'done', mode, downloadUrl, filename });
           }
 
           updateQueueItem(item.id, { status: 'done' });
@@ -406,7 +429,7 @@ export default function App() {
       const message =
         playlistError instanceof Error
           ? playlistError.message
-          : 'Gagal mengambil daftar playlist YouTube.';
+          : 'Gagal mengambil daftar playlist.';
       setError({ message });
     } finally {
       setLoading(false);
@@ -419,7 +442,7 @@ export default function App() {
       return;
     }
 
-    if (urls.length === 1 && isYouTubePlaylistUrl(urls[0])) {
+    if (urls.length === 1 && isCollectionUrl(urls[0])) {
       await loadPlaylist(urls[0]);
       return;
     }
@@ -528,7 +551,8 @@ export default function App() {
   const handleDownloadMp3 = () => {
     if (!result) return;
     const audioFormat = result.availableFormats.find((format) => format.type === 'audio');
-    startDownload(result, 'mp3', undefined, '320kbps MP3', audioFormat?.approxSizeBytes ?? 0);
+    const formatLabel = isMusicResult ? 'MP3 320kbps + Cover' : '320kbps MP3';
+    startDownload(result, 'mp3', undefined, formatLabel, audioFormat?.approxSizeBytes ?? 0);
   };
 
   const handleToggleEditor = () => {
@@ -588,9 +612,9 @@ export default function App() {
                   Unduh video HD. Simpan audio MP3.
                 </h1>
                 <p className="mt-4 max-w-2xl text-[15px] leading-7 text-[var(--text-secondary)] md:text-base">
-                  Tempel satu tautan publik dari YouTube, TikTok, atau Instagram. Video, slideshow
-                  foto, dan carousel didukung — metadata diperiksa sebelum file diunduh, dan riwayat
-                  tersimpan lokal di perangkat ini.
+                  Tempel tautan publik dari YouTube, YouTube Music, Spotify, TikTok, atau Instagram.
+                  Video HD, audio MP3 320kbps dengan sampul album, slideshow foto, dan carousel
+                  didukung — riwayat tersimpan lokal di perangkat ini.
                 </p>
               </div>
 
@@ -655,7 +679,15 @@ export default function App() {
               </div>
             ) : null}
 
-            {result && selectedFormat ? (
+            {result && isMusicResult ? (
+              <MusicResultCard
+                result={result}
+                downloadState={downloadState}
+                autoDownloadHd={prefs.autoDownloadHd}
+                onDownloadMp3={handleDownloadMp3}
+                onRetry={handleRetryDownload}
+              />
+            ) : result && selectedFormat ? (
               <ResultCard
                 result={result}
                 selectedFormat={selectedFormat}
@@ -679,13 +711,25 @@ export default function App() {
           >
           <div className="flex flex-wrap items-baseline justify-between gap-3">
             <h2 className="text-xl font-semibold tracking-[-0.02em] text-[var(--text-primary)]">Platform</h2>
-            <p className="mono text-xs text-[var(--text-secondary)]">03 sumber didukung</p>
+            <p className="mono text-xs text-[var(--text-secondary)]">05 sumber didukung</p>
           </div>
-          <div className="mt-5 grid gap-6 sm:grid-cols-3">
+          <div className="mt-5 grid gap-6 sm:grid-cols-2 lg:grid-cols-5">
             <div>
               <h3 className="text-sm font-semibold text-[var(--text-primary)]">YouTube</h3>
               <p className="mt-1.5 text-sm leading-6 text-[var(--text-secondary)]">
-                Video publik dan Shorts, termasuk tautan youtu.be.
+                Video publik, Shorts, dan playlist, termasuk tautan youtu.be.
+              </p>
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">YouTube Music</h3>
+              <p className="mt-1.5 text-sm leading-6 text-[var(--text-secondary)]">
+                Lagu tunggal dan playlist sebagai MP3 320kbps lengkap dengan sampul dan tag ID3.
+              </p>
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">Spotify</h3>
+              <p className="mt-1.5 text-sm leading-6 text-[var(--text-secondary)]">
+                Track, album, playlist publik, dan spotify.link. Audio dicocokkan otomatis dengan tag dan sampul album.
               </p>
             </div>
             <div>
@@ -740,7 +784,7 @@ export default function App() {
               <p className="mono text-xs text-[var(--text-secondary)]">03</p>
               <h3 className="mt-2 text-sm font-semibold text-[var(--text-primary)]">Unduh HD atau MP3</h3>
               <p className="mt-1.5 text-sm leading-6 text-[var(--text-secondary)]">
-                Unduh HD otomatis dapat dimatikan kapan saja dari area pengunduh.
+                Tautan musik otomatis diarahkan ke MP3 320kbps + cover & tag ID3 (audio Spotify dicocokkan otomatis).
               </p>
             </li>
           </ol>

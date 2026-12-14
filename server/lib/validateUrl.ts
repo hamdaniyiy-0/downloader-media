@@ -14,6 +14,9 @@ const ALLOWED_HOSTS = new Set([
   'instagram.com',
   'www.instagram.com',
   'instagr.am',
+  'open.spotify.com',
+  'spotify.link',
+  'www.spotify.link',
 ]);
 
 const URL_IN_TEXT_PATTERN = /https?:\/\/[^\s<>"'`]+/i;
@@ -108,17 +111,26 @@ export function validateUrl(raw: unknown): URL {
 
   if (!ALLOWED_HOSTS.has(host)) {
     throw new UrlValidationError(
-      'Tautan tidak valid. Gunakan tautan dari YouTube, TikTok, atau Instagram.',
+      'Tautan tidak valid. Gunakan tautan dari YouTube, YouTube Music, TikTok, Instagram, atau Spotify.',
     );
   }
 
   return parsed;
 }
 
-export type SupportedPlatform = 'youtube' | 'tiktok' | 'instagram';
+export type SupportedPlatform =
+  | 'youtube'
+  | 'youtube-music'
+  | 'tiktok'
+  | 'instagram'
+  | 'spotify';
 
 export function platformFromUrl(url: URL): SupportedPlatform {
   const host = url.hostname.toLowerCase();
+  if (host === 'music.youtube.com') return 'youtube-music';
+  if (host === 'open.spotify.com' || host === 'spotify.link' || host === 'www.spotify.link') {
+    return 'spotify';
+  }
   if (host.includes('youtube') || host === 'youtu.be') return 'youtube';
   if (host.includes('tiktok')) return 'tiktok';
   return 'instagram';

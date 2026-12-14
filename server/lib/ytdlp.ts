@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { MediaError } from './mediaError.js';
+import { inspectSpotifyCollection, inspectSpotifyTrack } from './spotify.js';
 import { downloadTikTokFallback, inspectTikTokFallback } from './tiktokFallback.js';
 import { platformFromUrl, type SupportedPlatform } from './validateUrl.js';
 
@@ -70,7 +71,7 @@ async function commonYtdlpArgs(
   }
   const platform = platformFromUrl(url);
 
-  if (platform === 'youtube') {
+  if (platform === 'youtube' || platform === 'youtube-music') {
     // Client android+web lebih tahan blokir IP data center dibanding client default.
     args.push('--extractor-args', 'youtube:player_client=android,web');
   }
@@ -191,6 +192,9 @@ interface RawInfo {
   uploader?: string;
   channel?: string;
   creator?: string;
+  artist?: string;
+  album?: string;
+  track?: string;
   duration?: number;
   thumbnail?: string;
   thumbnails?: Array<{ url?: string; width?: number; height?: number }>;
@@ -227,10 +231,11 @@ export interface InspectResultData {
   durationSeconds: number;
   thumbnailUrl: string;
   previewUrl?: string;
-  mediaType?: 'video' | 'images';
+  mediaType?: 'video' | 'images' | 'audio';
   images?: string[];
   audioUrl?: string;
-  recommendedFormat: VideoFormat;
+  album?: string;
+  recommendedFormat: VideoFormat | AudioFormat;
   availableFormats: Array<VideoFormat | AudioFormat>;
 }
 
@@ -244,6 +249,7 @@ export interface PlaylistItemData {
 }
 
 export interface PlaylistResultData {
+  platform: SupportedPlatform;
   title: string;
   sourceUrl: string;
   items: PlaylistItemData[];
@@ -734,7 +740,7 @@ function normalizeImageInspect(
 function normalizeInspect(raw: RawInfo, sourceUrl: URL, durationSeconds: number): InspectResultData {
   const platform = platformFromUrl(sourceUrl);
   const images = collectImageUrls(raw);
-  if (images.length > 0 && platform !== 'youtube') {
+  if (images.length > 0 && platform !== 'youtube' && platform !== 'youtube-music') {
     return normalizeImageInspect(raw, sourceUrl, durationSeconds, images);
   }
 
@@ -790,6 +796,29 @@ function normalizeInspect(raw: RawInfo, sourceUrl: URL, durationSeconds: number)
     ];
   }
 
+  const audioFormat: AudioFormat = {
+    type: 'audio',
+    formatId: 'mp3-320',
+    label: 'MP3 320kbps',
+    resolution: 'Audio',
+    ext: 'mp3',
+    approxSizeBytes: durationSeconds > 0 ? Math.round((320_000 * durationSeconds) / 8) : 0,
+  };
+
+  if (platform === 'youtube-music') {
+    return {
+      platform,
+      title: (raw.title || raw.track || 'Lagu tanpa judul').trim(),
+      author: (raw.artist || raw.uploader || raw.channel || raw.creator || 'Tidak diketahui').trim(),
+      durationSeconds: Math.max(0, Math.round(Number(raw.duration) || 0)),
+      thumbnailUrl: raw.thumbnail || '',
+      mediaType: 'audio',
+      album: (raw.album || '').trim(),
+      recommendedFormat: audioFormat,
+      availableFormats: [...videoFormats, audioFormat],
+    };
+  }
+
   if (videoFormats.length === 0) {
     throw new MediaError('Format video tidak tersedia untuk tautan ini.', 422);
   }
@@ -800,15 +829,6 @@ function normalizeInspect(raw: RawInfo, sourceUrl: URL, durationSeconds: number)
   const recommendedFormat = isSingleBestPlatform
     ? videoFormats[0]
     : (preferred1080 ?? preferred720 ?? highestVideo);
-
-  const audioFormat: AudioFormat = {
-    type: 'audio',
-    formatId: 'mp3-320',
-    label: 'MP3 320kbps',
-    resolution: 'Audio',
-    ext: 'mp3',
-    approxSizeBytes: durationSeconds > 0 ? Math.round((320_000 * durationSeconds) / 8) : 0,
-  };
 
   // URL CDN langsung hanya dipakai untuk pratinjau TikTok/Instagram.
   // Tautan YouTube memakai signature khusus pemutar sehingga tidak cocok di <video>.
@@ -867,6 +887,30 @@ async function inspectWithYtdlp(url: URL, signal?: AbortSignal): Promise<Inspect
 }
 
 export async function inspectMedia(url: URL, signal?: AbortSignal): Promise<InspectResultData> {
+  if (platformFromUrl(url) === 'spotify') {
+    const track = await inspectSpotifyTrack(url, signal);
+    const audioFormat: AudioFormat = {
+      type: 'audio',
+      formatId: 'mp3-320',
+      label: 'MP3 320kbps',
+      resolution: 'Audio',
+      ext: 'mp3',
+      approxSizeBytes:
+        track.durationSeconds > 0 ? Math.round((320_000 * track.durationSeconds) / 8) : 0,
+    };
+    return {
+      platform: 'spotify',
+      title: track.title,
+      author: track.artist,
+      durationSeconds: track.durationSeconds,
+      thumbnailUrl: track.thumbnailUrl,
+      mediaType: 'audio',
+      album: track.album,
+      recommendedFormat: audioFormat,
+      availableFormats: [audioFormat],
+    };
+  }
+
   try {
     return await inspectWithYtdlp(url, signal);
   } catch (error) {
@@ -919,8 +963,15 @@ export async function inspectPlaylist(
   url: URL,
   signal?: AbortSignal,
 ): Promise<PlaylistResultData> {
-  if (platformFromUrl(url) !== 'youtube' || !url.searchParams.get('list')) {
-    throw new MediaError('Tautan playlist YouTube tidak valid.', 400);
+  const platform = platformFromUrl(url);
+
+  if (platform === 'spotify') {
+    const collection = await inspectSpotifyCollection(url, signal);
+    return { platform: 'spotify', ...collection };
+  }
+
+  if ((platform !== 'youtube' && platform !== 'youtube-music') || !url.searchParams.get('list')) {
+    throw new MediaError('Tautan playlist tidak valid.', 400);
   }
 
   const args = [
@@ -984,6 +1035,7 @@ export async function inspectPlaylist(
   }
 
   return {
+    platform,
     title: (raw.title || 'Playlist YouTube').trim(),
     sourceUrl: url.toString(),
     items,
@@ -1095,6 +1147,116 @@ async function downloadWithYtdlp(options: DownloadOptions): Promise<string> {
   const fileInfo = await stat(filePath);
   if (!fileInfo.isFile() || fileInfo.size === 0) {
     throw new MediaError('File hasil unduhan kosong. Coba lagi.', 502);
+  }
+
+  return filePath;
+}
+
+export interface MusicAudioOptions {
+  url: URL;
+  title: string;
+  artist: string;
+  directory: string;
+  signal?: AbortSignal;
+}
+
+function cleanSearchPart(value: string): string {
+  return value
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
+}
+
+/**
+ * Unduh audio MP3 320kbps untuk YouTube Music (langsung) atau Spotify
+ * (dicocokkan lewat pencarian yt-dlp `ytsearch1`).
+ */
+export async function downloadMusicAudio(options: MusicAudioOptions): Promise<string> {
+  const platform = platformFromUrl(options.url);
+  const template = path.join(options.directory, 'audio.%(ext)s');
+  const outputArgs = [
+    '--no-mtime',
+    '--no-part',
+    '-x',
+    '--audio-format',
+    'mp3',
+    '--audio-quality',
+    '320K',
+    '-o',
+    template,
+  ];
+
+  const cleanup = async () => {
+    const leftover = await readdir(options.directory).catch(() => [] as string[]);
+    await Promise.all(
+      leftover
+        .filter((file) => file.startsWith('audio.'))
+        .map((file) => rm(path.join(options.directory, file), { force: true }).catch(() => undefined)),
+    );
+  };
+
+  if (platform === 'spotify') {
+    const baseArgs = ['--no-warnings', '--quiet', '--no-progress'];
+    const cookiesFile = await getCookiesFile();
+    if (cookiesFile) baseArgs.push('--cookies', cookiesFile);
+    baseArgs.push('--extractor-args', 'youtube:player_client=android,web');
+
+    const artist = cleanSearchPart(options.artist);
+    const title = cleanSearchPart(options.title);
+    const queries = [
+      `ytsearch1:${artist} - ${title} official audio`,
+      `ytsearch1:${artist} - ${title}`,
+    ];
+
+    let lastError: MediaError | undefined;
+    for (let index = 0; index < queries.length; index += 1) {
+      try {
+        await runYtdlpWithRetry([...baseArgs, ...outputArgs, queries[index]], {
+          timeoutMs: DOWNLOAD_TIMEOUT_MS,
+          fallbackMessage: 'Audio lagu tidak ditemukan di YouTube. Coba lagu lain.',
+          signal: options.signal,
+          cleanup,
+        });
+        lastError = undefined;
+        break;
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        lastError =
+          error instanceof MediaError
+            ? error
+            : new MediaError('Audio lagu tidak ditemukan di YouTube. Coba lagu lain.', 502);
+        console.warn(
+          `[music] Pencarian Spotify gagal (${index + 1}/${queries.length}): ${lastError.message}`,
+        );
+        await cleanup();
+        if (index === queries.length - 1) throw lastError;
+      }
+    }
+
+    if (lastError) throw lastError;
+  } else {
+    const args = [...(await commonYtdlpArgs(options.url)), ...outputArgs, options.url.toString()];
+    await runYtdlpWithRetry(args, {
+      timeoutMs: DOWNLOAD_TIMEOUT_MS,
+      fallbackMessage: 'Unduhan audio MP3 gagal diproses. Coba lagi.',
+      signal: options.signal,
+      cleanup,
+    });
+  }
+
+  const files = (await readdir(options.directory)).filter(
+    (file) => file.endsWith('.mp3') && !file.endsWith('.part'),
+  );
+
+  if (files.length === 0) {
+    throw new MediaError('File audio MP3 tidak ditemukan. Coba lagi.', 502);
+  }
+
+  const filePath = path.join(options.directory, files[0]);
+  const fileInfo = await stat(filePath).catch(() => null);
+  if (!fileInfo || !fileInfo.isFile() || fileInfo.size === 0) {
+    throw new MediaError('File audio MP3 kosong. Coba lagi.', 502);
   }
 
   return filePath;

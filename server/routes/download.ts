@@ -2,6 +2,7 @@ import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { Router } from 'express';
+import { downloadMusicMp3 } from '../lib/musicMp3.js';
 import {
   createDownloadDirectory,
   downloadToDirectory,
@@ -60,16 +61,32 @@ router.get('/', async (req, res) => {
   try {
     const info = await inspectMedia(sourceUrl, controller.signal);
     directory = await createDownloadDirectory();
-    const filePath = await downloadToDirectory({
-      url: sourceUrl,
-      mode,
-      formatId,
-      directory,
-      signal: controller.signal,
-    });
+
+    const isMusic = info.mediaType === 'audio' || info.platform === 'spotify' || info.platform === 'youtube-music';
+    if (info.platform === 'spotify' && mode !== 'mp3') {
+      throw new MediaError('Audio Spotify hanya tersedia sebagai MP3 320kbps.', 400);
+    }
+
+    const musicResult =
+      mode === 'mp3' && isMusic
+        ? await downloadMusicMp3({
+            url: sourceUrl,
+            directory,
+            signal: controller.signal,
+          })
+        : null;
+    const filePath = musicResult
+      ? musicResult.filePath
+      : await downloadToDirectory({
+          url: sourceUrl,
+          mode,
+          formatId,
+          directory,
+          signal: controller.signal,
+        });
     const fileInfo = await stat(filePath);
     const extension = mode === 'mp3' ? '.mp3' : '.mp4';
-    const filename = sanitizeFilename(info.title, extension);
+    const filename = sanitizeFilename(musicResult?.title || info.title, extension);
 
     res.status(200);
     res.setHeader('Content-Type', mode === 'mp3' ? 'audio/mpeg' : 'video/mp4');

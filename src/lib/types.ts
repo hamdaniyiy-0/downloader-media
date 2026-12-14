@@ -1,4 +1,4 @@
-export type Platform = 'youtube' | 'tiktok' | 'instagram';
+export type Platform = 'youtube' | 'youtube-music' | 'tiktok' | 'instagram' | 'spotify';
 
 export interface VideoFormat {
   type: 'video';
@@ -29,10 +29,11 @@ export interface MediaInspectResult {
   durationSeconds: number;
   thumbnailUrl: string;
   previewUrl?: string;
-  mediaType?: 'video' | 'images';
+  mediaType?: 'video' | 'images' | 'audio';
   images?: string[];
   audioUrl?: string;
-  recommendedFormat: VideoFormat;
+  album?: string;
+  recommendedFormat: MediaFormat;
   availableFormats: MediaFormat[];
 }
 
@@ -46,6 +47,7 @@ export interface PlaylistItem {
 }
 
 export interface PlaylistResult {
+  platform: Platform;
   title: string;
   sourceUrl: string;
   items: PlaylistItem[];

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { formatDuration } from '../lib/format';
+import { platformLabel } from '../lib/platform';
 import type { PlaylistResult } from '../lib/types';
 
 interface PlaylistPickerProps {
@@ -12,6 +13,9 @@ export function PlaylistPicker({ playlist, onAddSelected, onClose }: PlaylistPic
   const [selected, setSelected] = useState<Set<string>>(
     () => new Set(playlist.items.slice(0, 5).map((item) => item.url)),
   );
+  const isMusic = playlist.platform === 'spotify' || playlist.platform === 'youtube-music';
+  const itemUnit = isMusic ? 'lagu' : 'video';
+  const sourceLabel = platformLabel(playlist.platform);
 
   const toggle = (url: string) => {
     setSelected((prev) => {
@@ -23,17 +27,17 @@ export function PlaylistPicker({ playlist, onAddSelected, onClose }: PlaylistPic
   };
 
   return (
-    <section className="surface-card mt-6 overflow-hidden" aria-label="Daftar playlist YouTube">
+    <section className="surface-card mt-6 overflow-hidden" aria-label={`Daftar ${sourceLabel}`}>
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border)] p-5 md:p-6">
         <div className="min-w-0">
           <p className="text-xs font-bold uppercase tracking-[0.08em] text-[var(--accent)]">
-            Playlist YouTube · maks. {playlist.items.length} video
+            {sourceLabel} · maks. {playlist.items.length} {itemUnit}
           </p>
           <h2 className="mt-2 text-balance text-xl font-semibold leading-snug text-[var(--text-primary)]">
             {playlist.title}
           </h2>
           <p className="mono mt-1.5 text-[13px] text-[var(--text-secondary)]">
-            {selected.size} dari {playlist.items.length} video dipilih
+            {selected.size} dari {playlist.items.length} {itemUnit} dipilih
           </p>
         </div>
         <button type="button" onClick={onClose} className="btn-outline h-9 px-3 text-xs">

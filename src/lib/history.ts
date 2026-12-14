@@ -16,10 +16,15 @@ const PREFS_EVENT = 'mv:prefs-changed';
 function isHistoryItem(value: unknown): value is DownloadHistoryItem {
   if (!value || typeof value !== 'object') return false;
   const item = value as Record<string, unknown>;
+  const platform = item.platform;
   return (
     typeof item.id === 'string' &&
     typeof item.sourceUrl === 'string' &&
-    (item.platform === 'youtube' || item.platform === 'tiktok' || item.platform === 'instagram') &&
+    (platform === 'youtube' ||
+      platform === 'youtube-music' ||
+      platform === 'tiktok' ||
+      platform === 'instagram' ||
+      platform === 'spotify') &&
     typeof item.title === 'string' &&
     typeof item.author === 'string' &&
     typeof item.thumbnailUrl === 'string' &&

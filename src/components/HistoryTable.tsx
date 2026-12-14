@@ -17,6 +17,8 @@ type FilterValue = 'all' | Platform;
 const FILTERS: Array<{ value: FilterValue; label: string }> = [
   { value: 'all', label: 'Semua' },
   { value: 'youtube', label: PLATFORM_LABELS.youtube },
+  { value: 'youtube-music', label: PLATFORM_LABELS['youtube-music'] },
+  { value: 'spotify', label: PLATFORM_LABELS.spotify },
   { value: 'tiktok', label: PLATFORM_LABELS.tiktok },
   { value: 'instagram', label: PLATFORM_LABELS.instagram },
 ];

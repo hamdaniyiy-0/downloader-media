@@ -131,7 +131,7 @@ export function UrlInput({
 
       <div className="mt-3 flex min-h-6 flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-[var(--text-secondary)]">
-          YouTube, TikTok, dan Instagram · satu tautan per baris
+          YouTube, YouTube Music, Spotify, TikTok, dan Instagram · satu tautan per baris
           {urlCount > 1 ? (
             <span className="mono ml-2 text-xs font-medium text-[var(--text-primary)]">
               ({urlCount} tautan)

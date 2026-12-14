@@ -51,3 +51,27 @@ export function isYouTubePlaylistUrl(raw: string): boolean {
     return false;
   }
 }
+
+/**
+ * Deteksi album/playlist Spotify. Tautan pendek spotify.link dianggap kandidat
+ * karena tujuannya baru diketahui setelah server me-resolve redirect.
+ */
+export function isSpotifyCollectionUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:') return false;
+    const host = url.hostname.toLowerCase();
+    if (host === 'spotify.link' || host === 'www.spotify.link') return true;
+    if (host !== 'open.spotify.com') return false;
+
+    const segments = url.pathname.split('/').filter(Boolean);
+    while (segments.length > 0 && segments[0].startsWith('intl-')) segments.shift();
+    return segments[0] === 'album' || segments[0] === 'playlist';
+  } catch {
+    return false;
+  }
+}
+
+export function isCollectionUrl(raw: string): boolean {
+  return isYouTubePlaylistUrl(raw) || isSpotifyCollectionUrl(raw);
+}
