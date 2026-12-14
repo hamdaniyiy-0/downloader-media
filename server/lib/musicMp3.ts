@@ -118,6 +118,7 @@ export async function downloadMusicMp3(options: MusicMp3Options): Promise<MusicM
     url: options.url,
     title,
     artist,
+    targetDurationSeconds: info.durationSeconds,
     directory: options.directory,
     signal: options.signal,
   });

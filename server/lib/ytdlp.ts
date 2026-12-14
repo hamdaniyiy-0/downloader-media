@@ -61,8 +61,29 @@ function getCookiesFile(): Promise<string | null> {
   return file;
 }
 
-const YOUTUBE_PLAYER_CLIENTS = ['tv,ios', 'android_vr', 'mweb'] as const;
+const YOUTUBE_PLAYER_CLIENTS = ['mweb', 'android', 'web', 'ios', 'tv', 'android_vr'] as const;
+const YOUTUBE_TRACKING_PARAMS = ['drli', 'si', 'feature', 'pp', 'ab_channel'];
 let jsRuntimeArgsCache: Promise<string[]> | null = null;
+
+function normalizeYoutubeUrl(url: URL): URL {
+  const platform = platformFromUrl(url);
+  if (platform !== 'youtube' && platform !== 'youtube-music') return url;
+  const copy = new URL(url.toString());
+  for (const param of YOUTUBE_TRACKING_PARAMS) {
+    copy.searchParams.delete(param);
+  }
+  return copy;
+}
+
+function toStandardYoutubeWatchUrl(url: URL): URL | null {
+  if (url.hostname.toLowerCase() !== 'music.youtube.com') return null;
+  const videoId = url.searchParams.get('v');
+  if (!videoId) return null;
+  const standard = new URL(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`);
+  const list = url.searchParams.get('list');
+  if (list) standard.searchParams.set('list', list);
+  return standard;
+}
 
 /**
  * Periksa sekali apakah yt-dlp yang terpasang mendukung `--js-runtimes node`.
@@ -225,6 +246,9 @@ interface RawInfo {
   ext?: string;
   url?: string;
   webpage_url?: string;
+  has_drm?: boolean;
+  is_live?: boolean;
+  availability?: string;
 }
 
 export interface VideoFormat {
@@ -442,6 +466,14 @@ function mediaErrorFromOutput(output: string, fallback: string): MediaError {
     return new MediaError(
       'Konten ini tidak memiliki stream video (kemungkinan hanya foto/slideshow) atau formatnya tidak didukung.',
       422,
+    );
+  }
+
+  if (text.includes('drm protected') || text.includes('this video is drm')) {
+    return new MediaError(
+      'Video/audio ini dilindungi DRM oleh platform.',
+      403,
+      trimmed || undefined,
     );
   }
 
@@ -888,8 +920,13 @@ function isYouTubeBotOrForbiddenError(error: MediaError): boolean {
     combined.includes('sign in to confirm') ||
     combined.includes('403') ||
     combined.includes('forbidden') ||
-    combined.includes('cookies')
+    combined.includes('cookies') ||
+    combined.includes('drm')
   );
+}
+
+function cleanTopicAuthor(author: string): string {
+  return author.replace(/\s*-\s*topic$/i, '').trim() || 'Tidak diketahui';
 }
 
 async function runYoutubeWithClientFallback<T>(
@@ -968,11 +1005,12 @@ async function inspectYouTubeOembedFallback(
       return {
         platform,
         title,
-        author: (payload.author_name || 'Tidak diketahui').trim(),
+        author: cleanTopicAuthor(payload.author_name || 'Tidak diketahui'),
         durationSeconds: 0,
         thumbnailUrl: payload.thumbnail_url || '',
         mediaType: 'audio',
-        warning,
+        warning:
+          'Track asli dilindungi DRM / dibatasi di server; audio akan dicocokkan otomatis dengan versi non-DRM yang sesuai.',
         recommendedFormat: audioFormat,
         availableFormats: [audioFormat],
       };
@@ -1003,13 +1041,14 @@ async function inspectYouTubeOembedFallback(
 }
 
 async function inspectWithYtdlp(url: URL, signal?: AbortSignal): Promise<InspectResultData> {
-  const platform = platformFromUrl(url);
-  const runOnce = async (playerClient?: string) => {
+  const normalizedUrl = normalizeYoutubeUrl(url);
+  const platform = platformFromUrl(normalizedUrl);
+  const runForTarget = async (targetUrl: URL, playerClient?: string) => {
     const args = [
       '--dump-single-json',
       '--skip-download',
-      ...(await commonYtdlpArgs(url, { playerClient })),
-      url.toString(),
+      ...(await commonYtdlpArgs(targetUrl, { playerClient })),
+      targetUrl.toString(),
     ];
     return runYtdlpWithRetry(args, {
       timeoutMs: INSPECT_TIMEOUT_MS,
@@ -1018,10 +1057,34 @@ async function inspectWithYtdlp(url: URL, signal?: AbortSignal): Promise<Inspect
     });
   };
 
-  const result =
-    platform === 'youtube' || platform === 'youtube-music'
-      ? await runYoutubeWithClientFallback(runOnce, signal)
-      : await runOnce();
+  let result: ProcessResult;
+  if (platform === 'youtube' || platform === 'youtube-music') {
+    try {
+      result = await runYoutubeWithClientFallback(
+        (client) => runForTarget(normalizedUrl, client),
+        signal,
+      );
+    } catch (error) {
+      const standardUrl = toStandardYoutubeWatchUrl(normalizedUrl);
+      if (
+        standardUrl &&
+        error instanceof MediaError &&
+        isYouTubeBotOrForbiddenError(error)
+      ) {
+        console.warn(
+          '[inspect] music.youtube.com terkena DRM/blokir, mencoba URL standar youtube.com...',
+        );
+        result = await runYoutubeWithClientFallback(
+          (client) => runForTarget(standardUrl, client),
+          signal,
+        );
+      } else {
+        throw error;
+      }
+    }
+  } else {
+    result = await runForTarget(normalizedUrl);
+  }
 
   let raw: RawInfo;
   try {
@@ -1349,6 +1412,7 @@ export interface MusicAudioOptions {
   url: URL;
   title: string;
   artist: string;
+  targetDurationSeconds?: number;
   directory: string;
   signal?: AbortSignal;
 }
@@ -1361,12 +1425,238 @@ function cleanSearchPart(value: string): string {
     .slice(0, 180);
 }
 
+async function probeAudioDurationSeconds(filePath: string, signal?: AbortSignal): Promise<number> {
+  try {
+    const result = await runProcess(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        '-show_entries',
+        'format=duration',
+        '-of',
+        'default=noprint_wrappers=1:nokey=1',
+        filePath,
+      ],
+      { timeoutMs: 10_000, signal },
+    );
+    const parsed = Number.parseFloat(result.stdout.trim());
+    return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+interface RankedCandidate {
+  url: string;
+  durationSeconds: number;
+  score: number;
+}
+
+function rankSearchCandidates(
+  entries: RawInfo[],
+  options: { targetTitle: string; targetDurationSeconds: number; isYouTube: boolean },
+): RankedCandidate[] {
+  const targetLower = options.targetTitle.toLowerCase();
+  const minDuration = options.targetDurationSeconds > 60 ? 45 : 0;
+  const ranked: RankedCandidate[] = [];
+
+  for (const entry of entries) {
+    if (entry.has_drm || entry.is_live) continue;
+    if (entry.availability === 'needs_auth' || entry.availability === 'subscriber_only') continue;
+
+    const candidateUrl =
+      (entry.webpage_url && isHttpUrl(entry.webpage_url) ? entry.webpage_url : '') ||
+      (entry.url && isHttpUrl(entry.url) ? entry.url : '') ||
+      (options.isYouTube && entry.id
+        ? `https://www.youtube.com/watch?v=${encodeURIComponent(entry.id)}`
+        : '');
+    if (!candidateUrl) continue;
+
+    const lowerUrl = candidateUrl.toLowerCase();
+    if (lowerUrl.includes('/preview') || lowerUrl.includes('scdn.co/mp3-preview')) continue;
+
+    const dur = Math.max(0, Math.round(Number(entry.duration) || 0));
+    if (minDuration > 0 && dur < minDuration) continue;
+    if (options.targetDurationSeconds === 0 && (dur === 29 || dur === 30)) continue;
+
+    const titleLower = (entry.title || '').toLowerCase();
+    const diff =
+      options.targetDurationSeconds > 0 && dur > 0
+        ? Math.abs(dur - options.targetDurationSeconds)
+        : 20;
+
+    let penalty = diff > 20 ? diff + 100 : diff;
+    if (titleLower.includes('official audio') || titleLower.includes('lyrics')) penalty -= 4;
+    if (titleLower.includes('preview') || titleLower.includes('snippet')) penalty += 200;
+    for (const tag of ['live', 'cover', 'remix', 'karaoke', 'instrumental', 'nightcore', 'slowed']) {
+      if (titleLower.includes(tag) && !targetLower.includes(tag)) penalty += 35;
+    }
+
+    ranked.push({ url: candidateUrl, durationSeconds: dur, score: penalty });
+  }
+
+  return ranked.sort((a, b) => a.score - b.score);
+}
+
+async function searchAndDownloadMusic(options: {
+  queries: Array<{ query: string; isYouTube: boolean }>;
+  targetTitle: string;
+  targetDurationSeconds: number;
+  directory: string;
+  outputArgs: string[];
+  baseArgs: string[];
+  jsRuntimeArgs: string[];
+  cleanup: () => Promise<void>;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const minDuration = options.targetDurationSeconds > 60 ? 45 : 0;
+
+  for (const { query, isYouTube } of options.queries) {
+    let inspectOutput: ProcessResult | null = null;
+    try {
+      if (isYouTube) {
+        inspectOutput = await runYoutubeWithClientFallback(
+          (client) =>
+            runYtdlpWithRetry(
+              [
+                ...options.baseArgs,
+                ...options.jsRuntimeArgs,
+                '--extractor-args',
+                `youtube:player_client=${client}`,
+                '--dump-single-json',
+                '--flat-playlist',
+                '--skip-download',
+                query,
+              ],
+              {
+                timeoutMs: INSPECT_TIMEOUT_MS,
+                fallbackMessage: 'Pencarian audio gagal.',
+                signal: options.signal,
+              },
+            ),
+          options.signal,
+        );
+      } else {
+        inspectOutput = await runYtdlpWithRetry(
+          [
+            ...options.baseArgs,
+            '--dump-single-json',
+            '--flat-playlist',
+            '--skip-download',
+            query,
+          ],
+          {
+            timeoutMs: INSPECT_TIMEOUT_MS,
+            fallbackMessage: 'Pencarian audio gagal.',
+            signal: options.signal,
+          },
+        );
+      }
+    } catch (error) {
+      if (options.signal?.aborted) throw error;
+      console.warn(
+        `[music] Pencarian "${query}" gagal: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      continue;
+    }
+
+    let raw: RawInfo;
+    try {
+      raw = parseInspectJson(inspectOutput.stdout);
+    } catch {
+      continue;
+    }
+
+    const candidates = rankSearchCandidates(raw.entries ?? [], {
+      targetTitle: options.targetTitle,
+      targetDurationSeconds: options.targetDurationSeconds,
+      isYouTube,
+    });
+
+    if (candidates.length === 0) {
+      console.warn(`[music] Tidak ada kandidat penuh (>= ${minDuration}s) untuk "${query}".`);
+      continue;
+    }
+
+    for (const candidate of candidates.slice(0, 3)) {
+      try {
+        await options.cleanup();
+        if (isYouTube) {
+          await runYoutubeWithClientFallback(async (client) => {
+            await options.cleanup();
+            await runYtdlpWithRetry(
+              [
+                ...options.baseArgs,
+                ...options.jsRuntimeArgs,
+                '--extractor-args',
+                `youtube:player_client=${client}`,
+                ...options.outputArgs,
+                candidate.url,
+              ],
+              {
+                timeoutMs: DOWNLOAD_TIMEOUT_MS,
+                fallbackMessage: 'Unduhan kandidat audio gagal.',
+                signal: options.signal,
+                cleanup: options.cleanup,
+              },
+            );
+          }, options.signal);
+        } else {
+          await runYtdlpWithRetry(
+            [...options.baseArgs, ...options.outputArgs, candidate.url],
+            {
+              timeoutMs: DOWNLOAD_TIMEOUT_MS,
+              fallbackMessage: 'Unduhan kandidat audio gagal.',
+              signal: options.signal,
+              cleanup: options.cleanup,
+            },
+          );
+        }
+
+        const files = (await readdir(options.directory)).filter(
+          (file) => file.endsWith('.mp3') && !file.endsWith('.part'),
+        );
+        if (files.length === 0) continue;
+
+        const filePath = path.join(options.directory, files[0]);
+        const actualDur = await probeAudioDurationSeconds(filePath, options.signal);
+        if (minDuration > 0 && actualDur > 0 && actualDur < minDuration) {
+          console.warn(
+            `[music] Kandidat "${candidate.url}" hanya berdurasi ${actualDur}s (preview), dilewati.`,
+          );
+          await options.cleanup();
+          continue;
+        }
+
+        return filePath;
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        console.warn(
+          `[music] Kandidat "${candidate.url}" gagal diunduh: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        await options.cleanup();
+      }
+    }
+  }
+
+  throw new MediaError(
+    'Audio penuh untuk lagu ini tidak tersedia atau terbatasi di server.',
+    422,
+  );
+}
+
 /**
- * Unduh audio MP3 320kbps untuk YouTube Music (langsung) atau Spotify
- * (dicocokkan lewat pencarian yt-dlp `ytsearch1`).
+ * Unduh audio MP3 320kbps untuk YouTube Music (langsung + fallback non-DRM)
+ * atau Spotify (pencarian kandidat ytsearch5/scsearch5 dengan filter durasi).
  */
 export async function downloadMusicAudio(options: MusicAudioOptions): Promise<string> {
-  const platform = platformFromUrl(options.url);
+  const normalizedUrl = normalizeYoutubeUrl(options.url);
+  const platform = platformFromUrl(normalizedUrl);
   const template = path.join(options.directory, 'audio.%(ext)s');
   const outputArgs = [
     '--no-mtime',
@@ -1389,87 +1679,39 @@ export async function downloadMusicAudio(options: MusicAudioOptions): Promise<st
     );
   };
 
+  const baseArgs = ['--no-warnings', '--quiet', '--no-progress'];
+  const cookiesFile = await getCookiesFile();
+  if (cookiesFile) baseArgs.push('--cookies', cookiesFile);
+  const jsRuntimeArgs = await getJsRuntimeArgs();
+  const artist = cleanSearchPart(cleanTopicAuthor(options.artist));
+  const title = cleanSearchPart(options.title);
+  const targetDurationSeconds = options.targetDurationSeconds ?? 0;
+
   if (platform === 'spotify') {
-    const baseArgs = ['--no-warnings', '--quiet', '--no-progress'];
-    const cookiesFile = await getCookiesFile();
-    if (cookiesFile) baseArgs.push('--cookies', cookiesFile);
-    const jsRuntimeArgs = await getJsRuntimeArgs();
+    return searchAndDownloadMusic({
+      queries: [
+        { query: `ytsearch5:${artist} - ${title} official audio`, isYouTube: true },
+        { query: `ytsearch5:${artist} - ${title}`, isYouTube: true },
+        { query: `scsearch5:${artist} - ${title}`, isYouTube: false },
+      ],
+      targetTitle: title,
+      targetDurationSeconds,
+      directory: options.directory,
+      outputArgs,
+      baseArgs,
+      jsRuntimeArgs,
+      cleanup,
+      signal: options.signal,
+    });
+  }
 
-    const artist = cleanSearchPart(options.artist);
-    const title = cleanSearchPart(options.title);
-    const ytQueries = [
-      `ytsearch1:${artist} - ${title} official audio`,
-      `ytsearch1:${artist} - ${title}`,
-    ];
-
-    let lastError: MediaError | undefined;
-    for (let index = 0; index < ytQueries.length; index += 1) {
-      try {
-        await runYoutubeWithClientFallback(async (client) => {
-          await cleanup();
-          await runYtdlpWithRetry(
-            [
-              ...baseArgs,
-              ...jsRuntimeArgs,
-              '--extractor-args',
-              `youtube:player_client=${client}`,
-              ...outputArgs,
-              ytQueries[index],
-            ],
-            {
-              timeoutMs: DOWNLOAD_TIMEOUT_MS,
-              fallbackMessage: 'Audio lagu tidak ditemukan di YouTube. Coba lagu lain.',
-              signal: options.signal,
-              cleanup,
-            },
-          );
-        }, options.signal);
-        lastError = undefined;
-        break;
-      } catch (error) {
-        if (options.signal?.aborted) throw error;
-        lastError =
-          error instanceof MediaError
-            ? error
-            : new MediaError('Audio lagu tidak ditemukan di YouTube. Coba lagu lain.', 502);
-        console.warn(
-          `[music] Pencarian YouTube Spotify gagal (${index + 1}/${ytQueries.length}): ${lastError.message}`,
-        );
-        await cleanup();
-      }
-    }
-
-    if (lastError) {
-      console.warn('[music] Mencoba fallback pencarian audio Spotify lewat SoundCloud (scsearch1)...');
-      try {
-        await cleanup();
-        await runYtdlpWithRetry(
-          [...baseArgs, ...outputArgs, `scsearch1:${artist} - ${title}`],
-          {
-            timeoutMs: DOWNLOAD_TIMEOUT_MS,
-            fallbackMessage: 'Audio lagu tidak ditemukan di YouTube maupun SoundCloud.',
-            signal: options.signal,
-            cleanup,
-          },
-        );
-        lastError = undefined;
-      } catch (scError) {
-        if (options.signal?.aborted) throw scError;
-        const scMediaError =
-          scError instanceof MediaError
-            ? scError
-            : new MediaError('Audio lagu tidak ditemukan di YouTube maupun SoundCloud.', 502);
-        console.warn(`[music] Fallback SoundCloud Spotify gagal: ${scMediaError.message}`);
-        throw lastError;
-      }
-    }
-  } else {
+  const downloadDirect = async (targetUrl: URL) => {
     await runYoutubeWithClientFallback(async (client) => {
       await cleanup();
       const args = [
-        ...(await commonYtdlpArgs(options.url, { playerClient: client })),
+        ...(await commonYtdlpArgs(targetUrl, { playerClient: client })),
         ...outputArgs,
-        options.url.toString(),
+        targetUrl.toString(),
       ];
       await runYtdlpWithRetry(args, {
         timeoutMs: DOWNLOAD_TIMEOUT_MS,
@@ -1478,6 +1720,52 @@ export async function downloadMusicAudio(options: MusicAudioOptions): Promise<st
         cleanup,
       });
     }, options.signal);
+  };
+
+  try {
+    await downloadDirect(normalizedUrl);
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    const mediaError =
+      error instanceof MediaError
+        ? error
+        : new MediaError('Unduhan audio MP3 gagal diproses. Coba lagi.', 502);
+
+    if (!isYouTubeBotOrForbiddenError(mediaError)) {
+      throw mediaError;
+    }
+
+    const standardUrl = toStandardYoutubeWatchUrl(normalizedUrl);
+    let directRecovered = false;
+    if (standardUrl) {
+      console.warn('[music] music.youtube.com terkena DRM/blokir, mencoba URL standar youtube.com...');
+      try {
+        await downloadDirect(standardUrl);
+        directRecovered = true;
+      } catch (stdError) {
+        if (options.signal?.aborted) throw stdError;
+      }
+    }
+
+    if (!directRecovered) {
+      console.warn(
+        `[music] Track YouTube Music terkena DRM/blokir, mencari versi non-DRM "${artist} - ${title}"...`,
+      );
+      return searchAndDownloadMusic({
+        queries: [
+          { query: `ytsearch5:${artist} - ${title}`, isYouTube: true },
+          { query: `scsearch5:${artist} - ${title}`, isYouTube: false },
+        ],
+        targetTitle: title,
+        targetDurationSeconds,
+        directory: options.directory,
+        outputArgs,
+        baseArgs,
+        jsRuntimeArgs,
+        cleanup,
+        signal: options.signal,
+      });
+    }
   }
 
   const files = (await readdir(options.directory)).filter(
