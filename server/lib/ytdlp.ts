@@ -859,11 +859,20 @@ function normalizeInspect(raw: RawInfo, sourceUrl: URL, durationSeconds: number)
     approxSizeBytes: durationSeconds > 0 ? Math.round((320_000 * durationSeconds) / 8) : 0,
   };
 
+  const hasAudioStream = (raw.formats ?? []).some(
+    (format) => Boolean(format.acodec && format.acodec !== 'none'),
+  );
+
   if (platform === 'youtube-music') {
+    if (!hasAudioStream && videoFormats.length === 0) {
+      throw new MediaError('Format audio tidak tersedia untuk tautan ini.', 422);
+    }
     return {
       platform,
       title: (raw.title || raw.track || 'Lagu tanpa judul').trim(),
-      author: (raw.artist || raw.uploader || raw.channel || raw.creator || 'Tidak diketahui').trim(),
+      author: cleanTopicAuthor(
+        (raw.artist || raw.uploader || raw.channel || raw.creator || 'Tidak diketahui').trim(),
+      ),
       durationSeconds: Math.max(0, Math.round(Number(raw.duration) || 0)),
       thumbnailUrl: raw.thumbnail || '',
       mediaType: 'audio',
@@ -874,6 +883,18 @@ function normalizeInspect(raw: RawInfo, sourceUrl: URL, durationSeconds: number)
   }
 
   if (videoFormats.length === 0) {
+    if (hasAudioStream) {
+      return {
+        platform,
+        title: (raw.title || raw.track || 'Audio tanpa judul').trim(),
+        author: (raw.artist || raw.uploader || raw.channel || raw.creator || 'Tidak diketahui').trim(),
+        durationSeconds: Math.max(0, Math.round(Number(raw.duration) || 0)),
+        thumbnailUrl: raw.thumbnail || '',
+        mediaType: 'audio',
+        recommendedFormat: audioFormat,
+        availableFormats: [audioFormat],
+      };
+    }
     throw new MediaError('Format video tidak tersedia untuk tautan ini.', 422);
   }
 
@@ -921,7 +942,11 @@ function isYouTubeBotOrForbiddenError(error: MediaError): boolean {
     combined.includes('403') ||
     combined.includes('forbidden') ||
     combined.includes('cookies') ||
-    combined.includes('drm')
+    combined.includes('drm') ||
+    combined.includes('format yang dipilih tidak tersedia') ||
+    combined.includes('requested format') ||
+    combined.includes('no video formats') ||
+    combined.includes('format audio tidak tersedia')
   );
 }
 
@@ -1047,6 +1072,7 @@ async function inspectWithYtdlp(url: URL, signal?: AbortSignal): Promise<Inspect
     const args = [
       '--dump-single-json',
       '--skip-download',
+      '--ignore-no-formats-error',
       ...(await commonYtdlpArgs(targetUrl, { playerClient })),
       targetUrl.toString(),
     ];
@@ -1458,7 +1484,8 @@ function rankSearchCandidates(
   options: { targetTitle: string; targetDurationSeconds: number; isYouTube: boolean },
 ): RankedCandidate[] {
   const targetLower = options.targetTitle.toLowerCase();
-  const minDuration = options.targetDurationSeconds > 60 ? 45 : 0;
+  const minDuration =
+    options.targetDurationSeconds > 60 || options.targetDurationSeconds === 0 ? 60 : 0;
   const ranked: RankedCandidate[] = [];
 
   for (const entry of entries) {
@@ -1510,7 +1537,8 @@ async function searchAndDownloadMusic(options: {
   cleanup: () => Promise<void>;
   signal?: AbortSignal;
 }): Promise<string> {
-  const minDuration = options.targetDurationSeconds > 60 ? 45 : 0;
+  const minDuration =
+    options.targetDurationSeconds > 60 || options.targetDurationSeconds === 0 ? 60 : 0;
 
   for (const { query, isYouTube } of options.queries) {
     let inspectOutput: ProcessResult | null = null;
@@ -1661,6 +1689,8 @@ export async function downloadMusicAudio(options: MusicAudioOptions): Promise<st
   const outputArgs = [
     '--no-mtime',
     '--no-part',
+    '-f',
+    'bestaudio/best',
     '-x',
     '--audio-format',
     'mp3',
