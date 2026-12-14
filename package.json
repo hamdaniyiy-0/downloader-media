@@ -19,7 +19,8 @@
     "dotenv": "^18.0.10",
     "express": "^4.21.2",
     "react": "^19.0.1",
-    "react-dom": "^19.0.1"
+    "react-dom": "^19.0.1",
+    "youtubei.js": "^18.3.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",

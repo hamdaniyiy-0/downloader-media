@@ -6,6 +6,12 @@ import { MediaError } from './mediaError.js';
 import { inspectSpotifyCollection, inspectSpotifyTrack } from './spotify.js';
 import { downloadTikTokFallback, inspectTikTokFallback } from './tiktokFallback.js';
 import { platformFromUrl, type SupportedPlatform } from './validateUrl.js';
+import {
+  downloadAudioWithInnertube,
+  extractYoutubeVideoId,
+  fetchYoutubeLengthSeconds,
+  inspectWithInnertube,
+} from './youtubei.js';
 
 export { MediaError } from './mediaError.js';
 
@@ -72,6 +78,12 @@ function normalizeYoutubeUrl(url: URL): URL {
   for (const param of YOUTUBE_TRACKING_PARAMS) {
     copy.searchParams.delete(param);
   }
+  const list = copy.searchParams.get('list');
+  if (copy.searchParams.has('v') && ((list && list.startsWith('RD')) || copy.searchParams.has('start_radio'))) {
+    copy.searchParams.delete('list');
+    copy.searchParams.delete('index');
+    copy.searchParams.delete('start_radio');
+  }
   return copy;
 }
 
@@ -81,7 +93,7 @@ function toStandardYoutubeWatchUrl(url: URL): URL | null {
   if (!videoId) return null;
   const standard = new URL(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`);
   const list = url.searchParams.get('list');
-  if (list) standard.searchParams.set('list', list);
+  if (list && !list.startsWith('RD')) standard.searchParams.set('list', list);
   return standard;
 }
 
@@ -986,11 +998,63 @@ async function inspectYouTubeOembedFallback(
   platform: 'youtube' | 'youtube-music',
   signal?: AbortSignal,
 ): Promise<InspectResultData> {
-  const videoId = url.searchParams.get('v');
+  const normalized = normalizeYoutubeUrl(url);
+  const videoId = extractYoutubeVideoId(normalized);
   const canonicalUrl = videoId
     ? `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`
-    : url.toString();
+    : normalized.toString();
   const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`;
+
+  if (videoId) {
+    const innertubeMeta = await inspectWithInnertube(videoId, signal);
+    if (innertubeMeta) {
+      const durationSeconds =
+        innertubeMeta.durationSeconds > 0
+          ? innertubeMeta.durationSeconds
+          : await fetchYoutubeLengthSeconds(videoId, signal);
+      const audioFormat: AudioFormat = {
+        type: 'audio',
+        formatId: 'mp3-320',
+        label: 'MP3 320kbps',
+        resolution: 'Audio',
+        ext: 'mp3',
+        approxSizeBytes: durationSeconds > 0 ? Math.round((320_000 * durationSeconds) / 8) : 0,
+      };
+      const warning =
+        'Metadata diambil lewat jalur cadangan YouTube. Unduhan akan memprioritaskan stream asli.';
+      if (platform === 'youtube-music') {
+        return {
+          platform,
+          title: innertubeMeta.title,
+          author: innertubeMeta.author,
+          durationSeconds,
+          thumbnailUrl: innertubeMeta.thumbnailUrl,
+          mediaType: 'audio',
+          warning,
+          recommendedFormat: audioFormat,
+          availableFormats: [audioFormat],
+        };
+      }
+      const fallbackVideo: VideoFormat = {
+        type: 'video',
+        formatId: 'best',
+        label: 'Video HD (Otomatis)',
+        resolution: 'HD',
+        ext: 'mp4',
+        approxSizeBytes: 0,
+      };
+      return {
+        platform,
+        title: innertubeMeta.title,
+        author: innertubeMeta.author,
+        durationSeconds,
+        thumbnailUrl: innertubeMeta.thumbnailUrl,
+        warning,
+        recommendedFormat: fallbackVideo,
+        availableFormats: [fallbackVideo, audioFormat],
+      };
+    }
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8_000);
@@ -998,10 +1062,13 @@ async function inspectYouTubeOembedFallback(
   signal?.addEventListener('abort', onAbort, { once: true });
 
   try {
-    const response = await fetch(oembedUrl, {
-      signal: controller.signal,
-      headers: { Accept: 'application/json', 'User-Agent': BROWSER_USER_AGENT },
-    });
+    const [response, lengthSeconds] = await Promise.all([
+      fetch(oembedUrl, {
+        signal: controller.signal,
+        headers: { Accept: 'application/json', 'User-Agent': BROWSER_USER_AGENT },
+      }),
+      videoId ? fetchYoutubeLengthSeconds(videoId, signal) : Promise.resolve(0),
+    ]);
     if (!response.ok) {
       throw new MediaError(`YouTube oEmbed membalas HTTP ${response.status}`, 502);
     }
@@ -1021,7 +1088,7 @@ async function inspectYouTubeOembedFallback(
       label: 'MP3 320kbps',
       resolution: 'Audio',
       ext: 'mp3',
-      approxSizeBytes: 0,
+      approxSizeBytes: lengthSeconds > 0 ? Math.round((320_000 * lengthSeconds) / 8) : 0,
     };
     const warning =
       'Stream YouTube dibatasi verifikasi bot di IP server. Tambahkan YTDLP_COOKIES_B64 jika unduhan gagal.';
@@ -1031,11 +1098,11 @@ async function inspectYouTubeOembedFallback(
         platform,
         title,
         author: cleanTopicAuthor(payload.author_name || 'Tidak diketahui'),
-        durationSeconds: 0,
+        durationSeconds: lengthSeconds,
         thumbnailUrl: payload.thumbnail_url || '',
         mediaType: 'audio',
         warning:
-          'Track asli dilindungi DRM / dibatasi di server; audio akan dicocokkan otomatis dengan versi non-DRM yang sesuai.',
+          'Track asli dilindungi DRM / dibatasi di server; unduhan akan memprioritaskan stream asli atau pencocokan non-DRM yang ketat.',
         recommendedFormat: audioFormat,
         availableFormats: [audioFormat],
       };
@@ -1053,7 +1120,7 @@ async function inspectYouTubeOembedFallback(
       platform,
       title,
       author: (payload.author_name || 'Tidak diketahui').trim(),
-      durationSeconds: 0,
+      durationSeconds: lengthSeconds,
       thumbnailUrl: payload.thumbnail_url || '',
       warning,
       recommendedFormat: fallbackVideo,
@@ -1479,13 +1546,66 @@ interface RankedCandidate {
   score: number;
 }
 
+const MATCH_NOISE_WORDS = new Set([
+  'official',
+  'audio',
+  'video',
+  'music',
+  'lyrics',
+  'lyric',
+  'hd',
+  'hq',
+  'feat',
+  'ft',
+  'topic',
+  'vevo',
+  'mv',
+]);
+
+const VERSION_TAGS = [
+  'slowed',
+  'sped up',
+  'speed up',
+  'nightcore',
+  'acoustic',
+  'live',
+  'remix',
+  'instrumental',
+  'karaoke',
+  'cover',
+  'reverb',
+  '8d',
+  'lo-fi',
+  'lofi',
+];
+
+function normalizeMatchTokens(text: string): string[] {
+  const cleaned = text
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ');
+  return cleaned
+    .split(/\s+/)
+    .filter((token) => token.length >= 2 && !MATCH_NOISE_WORDS.has(token));
+}
+
 function rankSearchCandidates(
   entries: RawInfo[],
-  options: { targetTitle: string; targetDurationSeconds: number; isYouTube: boolean },
+  options: {
+    targetTitle: string;
+    targetArtist: string;
+    targetDurationSeconds: number;
+    isYouTube: boolean;
+  },
 ): RankedCandidate[] {
   const targetLower = options.targetTitle.toLowerCase();
-  const minDuration =
-    options.targetDurationSeconds > 60 || options.targetDurationSeconds === 0 ? 60 : 0;
+  const titleTokens = normalizeMatchTokens(options.targetTitle);
+  const artistTokens =
+    options.targetArtist && options.targetArtist !== 'Tidak diketahui'
+      ? normalizeMatchTokens(options.targetArtist)
+      : [];
+  const minDuration = options.targetDurationSeconds > 60 ? 45 : 0;
   const ranked: RankedCandidate[] = [];
 
   for (const entry of entries) {
@@ -1505,20 +1625,49 @@ function rankSearchCandidates(
 
     const dur = Math.max(0, Math.round(Number(entry.duration) || 0));
     if (minDuration > 0 && dur < minDuration) continue;
-    if (options.targetDurationSeconds === 0 && (dur === 29 || dur === 30)) continue;
+    if (dur === 29 || dur === 30) continue;
+    if (
+      options.targetDurationSeconds > 0 &&
+      dur > 0 &&
+      Math.abs(dur - options.targetDurationSeconds) > 25
+    ) {
+      continue;
+    }
 
     const titleLower = (entry.title || '').toLowerCase();
+    if (titleLower.includes('preview') || titleLower.includes('snippet')) continue;
+
+    // Tag versi penting (slowed, sped up, live, acoustic, remix, instrumental, dll.) harus cocok.
+    const versionMismatch = VERSION_TAGS.some(
+      (tag) => targetLower.includes(tag) !== titleLower.includes(tag),
+    );
+    if (versionMismatch) continue;
+
+    const candidateCombined = `${entry.title || ''} ${entry.uploader || ''} ${entry.channel || ''} ${entry.artist || ''}`
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+
+    if (titleTokens.length > 0) {
+      const matchedTitleCount = titleTokens.filter((token) =>
+        candidateCombined.includes(token),
+      ).length;
+      const requiredTitleCount = Math.max(1, Math.ceil(titleTokens.length * 0.6));
+      if (matchedTitleCount < requiredTitleCount) continue;
+    }
+
+    if (artistTokens.length > 0) {
+      const hasArtist = artistTokens.some((token) => candidateCombined.includes(token));
+      if (!hasArtist) continue;
+    }
+
     const diff =
       options.targetDurationSeconds > 0 && dur > 0
         ? Math.abs(dur - options.targetDurationSeconds)
         : 20;
 
-    let penalty = diff > 20 ? diff + 100 : diff;
+    let penalty = diff;
     if (titleLower.includes('official audio') || titleLower.includes('lyrics')) penalty -= 4;
-    if (titleLower.includes('preview') || titleLower.includes('snippet')) penalty += 200;
-    for (const tag of ['live', 'cover', 'remix', 'karaoke', 'instrumental', 'nightcore', 'slowed']) {
-      if (titleLower.includes(tag) && !targetLower.includes(tag)) penalty += 35;
-    }
 
     ranked.push({ url: candidateUrl, durationSeconds: dur, score: penalty });
   }
@@ -1529,6 +1678,7 @@ function rankSearchCandidates(
 async function searchAndDownloadMusic(options: {
   queries: Array<{ query: string; isYouTube: boolean }>;
   targetTitle: string;
+  targetArtist: string;
   targetDurationSeconds: number;
   directory: string;
   outputArgs: string[];
@@ -1537,8 +1687,7 @@ async function searchAndDownloadMusic(options: {
   cleanup: () => Promise<void>;
   signal?: AbortSignal;
 }): Promise<string> {
-  const minDuration =
-    options.targetDurationSeconds > 60 || options.targetDurationSeconds === 0 ? 60 : 0;
+  const minDuration = options.targetDurationSeconds > 60 ? 45 : 0;
 
   for (const { query, isYouTube } of options.queries) {
     let inspectOutput: ProcessResult | null = null;
@@ -1600,6 +1749,7 @@ async function searchAndDownloadMusic(options: {
 
     const candidates = rankSearchCandidates(raw.entries ?? [], {
       targetTitle: options.targetTitle,
+      targetArtist: options.targetArtist,
       targetDurationSeconds: options.targetDurationSeconds,
       isYouTube,
     });
@@ -1651,9 +1801,14 @@ async function searchAndDownloadMusic(options: {
 
         const filePath = path.join(options.directory, files[0]);
         const actualDur = await probeAudioDurationSeconds(filePath, options.signal);
-        if (minDuration > 0 && actualDur > 0 && actualDur < minDuration) {
+        if (
+          (minDuration > 0 && actualDur > 0 && actualDur < minDuration) ||
+          (options.targetDurationSeconds > 0 &&
+            actualDur > 0 &&
+            Math.abs(actualDur - options.targetDurationSeconds) > 25)
+        ) {
           console.warn(
-            `[music] Kandidat "${candidate.url}" hanya berdurasi ${actualDur}s (preview), dilewati.`,
+            `[music] Kandidat "${candidate.url}" berdurasi ${actualDur}s tidak cocok dengan target ${options.targetDurationSeconds}s, dilewati.`,
           );
           await options.cleanup();
           continue;
@@ -1673,7 +1828,7 @@ async function searchAndDownloadMusic(options: {
   }
 
   throw new MediaError(
-    'Audio penuh untuk lagu ini tidak tersedia atau terbatasi di server.',
+    'Audio asli lagu ini dibatasi/DRM di server cloud. Pasang cookies YouTube (YTDLP_COOKIES_B64) atau coba link YouTube reguler.',
     422,
   );
 }
@@ -1725,6 +1880,7 @@ export async function downloadMusicAudio(options: MusicAudioOptions): Promise<st
         { query: `scsearch5:${artist} - ${title}`, isYouTube: false },
       ],
       targetTitle: title,
+      targetArtist: artist,
       targetDurationSeconds,
       directory: options.directory,
       outputArgs,
@@ -1778,6 +1934,20 @@ export async function downloadMusicAudio(options: MusicAudioOptions): Promise<st
     }
 
     if (!directRecovered) {
+      const videoId = extractYoutubeVideoId(normalizedUrl);
+      if (videoId) {
+        console.warn(`[music] Mencoba stream langsung dari Video ID asli ${videoId} via youtubei.js...`);
+        await cleanup();
+        const innertubePath = await downloadAudioWithInnertube({
+          videoId,
+          directory: options.directory,
+          signal: options.signal,
+        });
+        if (innertubePath) {
+          return innertubePath;
+        }
+      }
+
       console.warn(
         `[music] Track YouTube Music terkena DRM/blokir, mencari versi non-DRM "${artist} - ${title}"...`,
       );
@@ -1787,6 +1957,7 @@ export async function downloadMusicAudio(options: MusicAudioOptions): Promise<st
           { query: `scsearch5:${artist} - ${title}`, isYouTube: false },
         ],
         targetTitle: title,
+        targetArtist: artist,
         targetDurationSeconds,
         directory: options.directory,
         outputArgs,
