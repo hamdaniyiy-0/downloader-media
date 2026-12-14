@@ -78,6 +78,20 @@ function emitJobState(job: EditJob): void {
   });
 }
 
+function outputFileExtension(outputFormat: VideoEditOptions['outputFormat']): string {
+  if (outputFormat === 'mp3') return '.mp3';
+  if (outputFormat === 'gif') return '.gif';
+  if (outputFormat === 'webp') return '.webp';
+  return '.mp4';
+}
+
+function outputContentType(outputFormat: VideoEditOptions['outputFormat']): string {
+  if (outputFormat === 'mp3') return 'audio/mpeg';
+  if (outputFormat === 'gif') return 'image/gif';
+  if (outputFormat === 'webp') return 'image/webp';
+  return 'video/mp4';
+}
+
 async function runEditPipeline(options: {
   sourceUrl: URL;
   formatId?: string;
@@ -118,7 +132,7 @@ async function runEditPipeline(options: {
     });
 
     options.onStage?.('processing', 0);
-    const ext = isMp3 ? '.mp3' : '.mp4';
+    const ext = outputFileExtension(clampedEdits.outputFormat);
     const outputPath = path.join(directory, `edited${ext}`);
     await processEditedVideo({
       inputPath,
@@ -131,7 +145,7 @@ async function runEditPipeline(options: {
     });
 
     const filename = sanitizeFilename(`${info.title} (edited)`, ext);
-    const contentType = isMp3 ? 'audio/mpeg' : 'video/mp4';
+    const contentType = outputContentType(clampedEdits.outputFormat);
     return { directory, outputPath, filename, contentType };
   } catch (error) {
     await removeDownloadDirectory(directory);
@@ -159,12 +173,11 @@ router.post('/jobs', (req, res) => {
   }
 
   const jobId = crypto.randomUUID();
-  const isMp3 = validation.data.edits.outputFormat === 'mp3';
   const job: EditJob = {
     id: jobId,
     stage: 'preparing',
     progress: 0,
-    contentType: isMp3 ? 'audio/mpeg' : 'video/mp4',
+    contentType: outputContentType(validation.data.edits.outputFormat),
     controller: new AbortController(),
     emitter: new EventEmitter(),
   };

@@ -60,8 +60,14 @@ function getCookiesFile(): Promise<string | null> {
   return file;
 }
 
-async function commonYtdlpArgs(url: URL): Promise<string[]> {
-  const args = ['--no-warnings', '--no-playlist', '--quiet', '--no-progress'];
+async function commonYtdlpArgs(
+  url: URL,
+  options: { allowPlaylist?: boolean } = {},
+): Promise<string[]> {
+  const args = ['--no-warnings', '--quiet', '--no-progress'];
+  if (!options.allowPlaylist) {
+    args.push('--no-playlist');
+  }
   const platform = platformFromUrl(url);
 
   if (platform === 'youtube') {
@@ -187,9 +193,13 @@ interface RawInfo {
   creator?: string;
   duration?: number;
   thumbnail?: string;
+  thumbnails?: Array<{ url?: string; width?: number; height?: number }>;
   formats?: RawFormat[];
+  entries?: RawInfo[];
   format_id?: string;
   ext?: string;
+  url?: string;
+  webpage_url?: string;
 }
 
 export interface VideoFormat {
@@ -217,8 +227,26 @@ export interface InspectResultData {
   durationSeconds: number;
   thumbnailUrl: string;
   previewUrl?: string;
+  mediaType?: 'video' | 'images';
+  images?: string[];
+  audioUrl?: string;
   recommendedFormat: VideoFormat;
   availableFormats: Array<VideoFormat | AudioFormat>;
+}
+
+export interface PlaylistItemData {
+  id: string;
+  url: string;
+  title: string;
+  author: string;
+  durationSeconds: number;
+  thumbnailUrl: string;
+}
+
+export interface PlaylistResultData {
+  title: string;
+  sourceUrl: string;
+  items: PlaylistItemData[];
 }
 
 class TimeoutError extends Error {}
@@ -601,8 +629,115 @@ function pickBestSingleFormat(formats: RawFormat[]): RawFormat | undefined {
   })[0];
 }
 
+const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'heic']);
+
+function isHttpUrl(value: unknown): value is string {
+  return typeof value === 'string' && /^https:\/\//i.test(value.trim());
+}
+
+function isImageFormat(format: RawFormat): boolean {
+  const ext = (format.ext ?? '').toLowerCase();
+  if (IMAGE_EXTENSIONS.has(ext)) return true;
+  return (
+    !format.vcodec &&
+    !format.acodec &&
+    Boolean(format.url) &&
+    !['mp4', 'm4v', 'webm', 'mp3', 'm4a', 'opus'].includes(ext)
+  );
+}
+
+function collectImageUrls(raw: RawInfo): string[] {
+  const images = new Set<string>();
+  const add = (value: unknown) => {
+    if (isHttpUrl(value)) images.add(value.trim());
+  };
+
+  for (const format of raw.formats ?? []) {
+    if (format.url && isImageFormat(format)) add(format.url);
+  }
+
+  for (const entry of raw.entries ?? []) {
+    for (const format of entry.formats ?? []) {
+      if (format.url && isImageFormat(format)) add(format.url);
+    }
+    if (entry.url && IMAGE_EXTENSIONS.has((entry.ext ?? '').toLowerCase())) {
+      add(entry.url);
+    }
+  }
+
+  return [...images];
+}
+
+function collectAudioUrl(raw: RawInfo): string | undefined {
+  const formats = [
+    ...(raw.formats ?? []),
+    ...(raw.entries ?? []).flatMap((entry) => entry.formats ?? []),
+  ];
+  const candidates = formats.filter(
+    (format) =>
+      typeof format.url === 'string' &&
+      format.url.startsWith('https://') &&
+      Boolean(format.acodec && format.acodec !== 'none') &&
+      !['mp4', 'm4v', 'webm', 'jpg', 'jpeg', 'png', 'webp', 'heic'].includes(
+        (format.ext ?? '').toLowerCase(),
+      ),
+  );
+  const preferred = candidates.sort((a, b) => {
+    const score = (format: RawFormat) =>
+      (format.ext === 'mp3' ? 3 : format.ext === 'm4a' ? 2 : 0) +
+      (format.acodec?.startsWith('mp4a') ? 1 : 0);
+    return score(b) - score(a);
+  })[0];
+  return preferred?.url;
+}
+
+function normalizeImageInspect(
+  raw: RawInfo,
+  sourceUrl: URL,
+  durationSeconds: number,
+  images: string[],
+): InspectResultData {
+  const platform = platformFromUrl(sourceUrl);
+  const slideshowFormat: VideoFormat = {
+    type: 'video',
+    formatId: 'slideshow',
+    label: `${images.length} Foto`,
+    resolution: 'Slideshow',
+    ext: 'mp4',
+    approxSizeBytes: 0,
+  };
+  const audioUrl = collectAudioUrl(raw);
+  const includeAudio = Boolean(audioUrl) || platform === 'tiktok';
+  const audioFormat: AudioFormat = {
+    type: 'audio',
+    formatId: 'mp3-320',
+    label: 'MP3 320kbps',
+    resolution: 'Audio',
+    ext: 'mp3',
+    approxSizeBytes: durationSeconds > 0 ? Math.round((320_000 * durationSeconds) / 8) : 0,
+  };
+
+  return {
+    platform,
+    title: (raw.title || 'Postingan foto tanpa judul').trim(),
+    author: (raw.uploader || raw.channel || raw.creator || 'Tidak diketahui').trim(),
+    durationSeconds: Math.max(0, Math.round(Number(raw.duration) || durationSeconds || 0)),
+    thumbnailUrl: images[0] ?? raw.thumbnail ?? '',
+    mediaType: 'images',
+    images,
+    ...(audioUrl ? { audioUrl } : {}),
+    recommendedFormat: slideshowFormat,
+    availableFormats: [slideshowFormat, ...(includeAudio ? [audioFormat] : [])],
+  };
+}
+
 function normalizeInspect(raw: RawInfo, sourceUrl: URL, durationSeconds: number): InspectResultData {
   const platform = platformFromUrl(sourceUrl);
+  const images = collectImageUrls(raw);
+  if (images.length > 0 && platform !== 'youtube') {
+    return normalizeImageInspect(raw, sourceUrl, durationSeconds, images);
+  }
+
   const extractorKey = (raw.extractor_key ?? '').toLowerCase();
   const isSingleBestPlatform =
     extractorKey === 'tiktok' ||
@@ -779,6 +914,82 @@ export async function inspectMedia(url: URL, signal?: AbortSignal): Promise<Insp
     }
   }
 }
+
+export async function inspectPlaylist(
+  url: URL,
+  signal?: AbortSignal,
+): Promise<PlaylistResultData> {
+  if (platformFromUrl(url) !== 'youtube' || !url.searchParams.get('list')) {
+    throw new MediaError('Tautan playlist YouTube tidak valid.', 400);
+  }
+
+  const args = [
+    '--flat-playlist',
+    '--dump-single-json',
+    '--skip-download',
+    '--playlist-end',
+    '30',
+    ...(await commonYtdlpArgs(url, { allowPlaylist: true })),
+    url.toString(),
+  ];
+
+  const result = await runYtdlpWithRetry(args, {
+    timeoutMs: INSPECT_TIMEOUT_MS,
+    fallbackMessage: 'Metadata playlist tidak dapat diambil. Coba lagi.',
+    signal,
+  });
+
+  let raw: RawInfo;
+  try {
+    raw = parseInspectJson(result.stdout);
+  } catch {
+    const stderr = result.stderr.trim();
+    console.error('[yt-dlp] Playlist tidak menghasilkan JSON valid.');
+    if (stderr) console.error(stderr.slice(-MAX_LOGGED_STDERR_CHARS));
+    throw mediaErrorFromOutput(stderr, 'Daftar playlist tidak dapat dibaca.');
+  }
+
+  const items: PlaylistItemData[] = [];
+  for (const entry of raw.entries ?? []) {
+    const id = entry.id?.trim();
+    const title = (entry.title || '').trim();
+    const watchUrl =
+      entry.webpage_url && isHttpUrl(entry.webpage_url)
+        ? entry.webpage_url
+        : entry.url && isHttpUrl(entry.url)
+          ? entry.url
+          : id
+            ? `https://www.youtube.com/watch?v=${encodeURIComponent(id)}`
+            : '';
+    if (!watchUrl) continue;
+
+    const thumbnails = entry.thumbnails ?? [];
+    const thumbnail =
+      entry.thumbnail ||
+      [...thumbnails].sort((a, b) => (b.width ?? 0) - (a.width ?? 0))[0]?.url ||
+      (id ? `https://i.ytimg.com/vi/${encodeURIComponent(id)}/hqdefault.jpg` : '');
+
+    items.push({
+      id: id || watchUrl,
+      url: watchUrl,
+      title: title || 'Video YouTube',
+      author: (entry.uploader || entry.channel || entry.creator || 'Tidak diketahui').trim(),
+      durationSeconds: Math.max(0, Math.round(Number(entry.duration) || 0)),
+      thumbnailUrl: thumbnail,
+    });
+  }
+
+  if (items.length === 0) {
+    throw new MediaError('Playlist kosong atau tidak berisi video publik.', 422);
+  }
+
+  return {
+    title: (raw.title || 'Playlist YouTube').trim(),
+    sourceUrl: url.toString(),
+    items,
+  };
+}
+
 
 export function sanitizeFilename(title: string, extension: string): string {
   const cleaned = title

@@ -7,7 +7,11 @@ import { promisify } from 'node:util';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import downloadRouter from './routes/download.js';
 import downloadEditedRouter from './routes/downloadEdited.js';
+import downloadImageRouter from './routes/downloadImage.js';
+import downloadZipRouter from './routes/downloadZip.js';
+import frameRouter from './routes/frame.js';
 import inspectRouter from './routes/inspect.js';
+import playlistRouter from './routes/playlist.js';
 import previewRouter from './routes/preview.js';
 
 const execFileAsync = promisify(execFile);
@@ -103,9 +107,13 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.use('/api/inspect', inspectRouter);
+app.use('/api/playlist', playlistRouter);
 app.use('/api/preview', previewRouter);
 app.use('/api/download', downloadRouter);
 app.use('/api/download-edited', downloadEditedRouter);
+app.use('/api/download-image', downloadImageRouter);
+app.use('/api/download-zip', downloadZipRouter);
+app.use('/api/frame', frameRouter);
 
 const distDirectory = path.resolve(__dirname, '../dist');
 if (fs.existsSync(distDirectory)) {

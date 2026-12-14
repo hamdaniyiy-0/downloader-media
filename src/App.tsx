@@ -1,6 +1,7 @@
 ﻿import { useEffect, useRef, useState } from 'react';
 import { BatchQueue } from './components/BatchQueue';
 import { HistoryTable } from './components/HistoryTable';
+import { PlaylistPicker } from './components/PlaylistPicker';
 import { ResultCard } from './components/ResultCard';
 import { TopBar, type ThemeMode } from './components/TopBar';
 import { UrlInput } from './components/UrlInput';
@@ -12,7 +13,8 @@ import {
   triggerDirectDownload,
 } from './lib/download';
 import { formatBytes, sanitizeFilename } from './lib/format';
-import { extractUrlsFromText } from './lib/url';
+import { extractUrlsFromText, isYouTubePlaylistUrl } from './lib/url';
+import { fetchPlaylist } from './lib/playlist';
 import {
   addHistory,
   clearHistory,
@@ -26,11 +28,17 @@ import type {
   DownloadUiState,
   MediaInspectResult,
   Platform,
+  PlaylistResult,
   QueueItem,
   VideoEditOptions,
   VideoFormat,
   WorkspacePreferences,
 } from './lib/types';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+}
 
 function createQueueId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -88,10 +96,13 @@ export default function App() {
   const [editorOpen, setEditorOpen] = useState(false);
   const [historyCount, setHistoryCount] = useState(0);
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+  const [playlist, setPlaylist] = useState<PlaylistResult | null>(null);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const downloadInFlight = useRef(false);
   const editorOpenRef = useRef(false);
   const editAbortControllerRef = useRef<AbortController | null>(null);
   const lastAttempt = useRef<LastAttempt | null>(null);
+  const shareHandled = useRef(false);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -120,6 +131,47 @@ export default function App() {
       window.removeEventListener('storage', syncHistoryCount);
     };
   }, []);
+
+  useEffect(() => {
+    const onBeforeInstall = (event: Event) => {
+      event.preventDefault();
+      setInstallPrompt(event as BeforeInstallPromptEvent);
+    };
+    const onInstalled = () => setInstallPrompt(null);
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (shareHandled.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const shared = params.get('url') || params.get('text') || params.get('title');
+    if (!shared) return;
+
+    const sharedUrls = extractUrlsFromText(shared);
+    if (sharedUrls.length === 0) return;
+
+    shareHandled.current = true;
+    window.history.replaceState({}, '', `${window.location.pathname}${window.location.hash}`);
+    setUrl(sharedUrls.join('\n'));
+    void runInspection(sharedUrls);
+  }, []);
+
+  const handleInstallApp = async () => {
+    if (!installPrompt) return;
+    try {
+      await installPrompt.prompt();
+      await installPrompt.userChoice;
+    } catch {
+      // Abaikan kegagalan prompt; tombol akan muncul lagi bila browser mendukung.
+    } finally {
+      setInstallPrompt(null);
+    }
+  };
 
   const selectedFormat: VideoFormat | null =
     result?.availableFormats.find(
@@ -187,9 +239,13 @@ export default function App() {
       const editedLabel =
         edits.outputFormat === 'mp3'
           ? '320kbps MP3 (Edited)'
-          : edits.outputFormat === 'original'
-            ? `${formatLabel} (Edited)`
-            : `${edits.outputFormat} MP4 (Edited)`;
+          : edits.outputFormat === 'gif'
+            ? 'GIF Animasi (Edited)'
+            : edits.outputFormat === 'webp'
+              ? 'Sticker WebP (Edited)'
+              : edits.outputFormat === 'original'
+                ? `${formatLabel} (Edited)`
+                : `${edits.outputFormat} MP4 (Edited)`;
       addHistory(
         createHistoryItem({
           sourceUrl: source.sourceUrl,
@@ -293,7 +349,7 @@ export default function App() {
           setResult(data);
           setSelectedFormatId(data.recommendedFormat.formatId);
 
-          if (prefs.autoDownloadHd && !editorOpenRef.current) {
+          if (prefs.autoDownloadHd && !editorOpenRef.current && data.mediaType !== 'images') {
             const formatId = data.platform === 'youtube' ? data.recommendedFormat.formatId : undefined;
             const downloadUrl = buildDirectDownloadUrl({
               sourceUrl: data.sourceUrl,
@@ -333,12 +389,38 @@ export default function App() {
     }
   }
 
-  const handleInspect = async () => {
-    if (loading) return;
-    const urls = extractUrlsFromText(url);
+  async function loadPlaylist(sourceUrl: string) {
+    setLoading(true);
+    setError(null);
+    setPlaylist(null);
+    setQueue([]);
+    setResult(null);
+    setSelectedFormatId(null);
+    setEditorOpen(false);
+    setDownloadState({ status: 'idle' });
 
+    try {
+      const data = await fetchPlaylist(sourceUrl);
+      setPlaylist(data);
+    } catch (playlistError) {
+      const message =
+        playlistError instanceof Error
+          ? playlistError.message
+          : 'Gagal mengambil daftar playlist YouTube.';
+      setError({ message });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function runInspection(urls: string[]) {
     if (urls.length === 0) {
       setError({ message: 'Masukkan minimal satu tautan video terlebih dahulu.' });
+      return;
+    }
+
+    if (urls.length === 1 && isYouTubePlaylistUrl(urls[0])) {
+      await loadPlaylist(urls[0]);
       return;
     }
 
@@ -348,6 +430,7 @@ export default function App() {
       status: 'pending',
     }));
 
+    setPlaylist(null);
     setError(null);
     setResult(null);
     setSelectedFormatId(null);
@@ -356,6 +439,29 @@ export default function App() {
     setQueue(newItems);
 
     await processQueueItems(newItems);
+  }
+
+  const handleInspect = async () => {
+    if (loading) return;
+    await runInspection(extractUrlsFromText(url));
+  };
+
+  const handleAddPlaylistToQueue = (selectedUrls: string[]) => {
+    if (loading || selectedUrls.length === 0) return;
+    setPlaylist(null);
+    setUrl(selectedUrls.join('\n'));
+    const newItems: QueueItem[] = selectedUrls.map((targetUrl) => ({
+      id: createQueueId(),
+      url: targetUrl,
+      status: 'pending',
+    }));
+    setError(null);
+    setResult(null);
+    setSelectedFormatId(null);
+    setEditorOpen(false);
+    setDownloadState({ status: 'idle' });
+    setQueue(newItems);
+    void processQueueItems(newItems);
   };
 
   const handleSelectQueueItem = (selectedResult: MediaInspectResult) => {
@@ -467,6 +573,8 @@ export default function App() {
         theme={theme}
         onToggleTheme={handleToggleTheme}
         onClearHistory={handleClearHistory}
+        canInstall={Boolean(installPrompt)}
+        onInstall={() => void handleInstallApp()}
       />
 
       <main className="mx-auto max-w-6xl px-4 md:px-6">
@@ -480,12 +588,22 @@ export default function App() {
                   Unduh video HD. Simpan audio MP3.
                 </h1>
                 <p className="mt-4 max-w-2xl text-[15px] leading-7 text-[var(--text-secondary)] md:text-base">
-                  Tempel satu tautan publik dari YouTube, TikTok, atau Instagram. Metadata diperiksa
-                  sebelum file diunduh, dan riwayat tersimpan lokal di perangkat ini.
+                  Tempel satu tautan publik dari YouTube, TikTok, atau Instagram. Video, slideshow
+                  foto, dan carousel didukung — metadata diperiksa sebelum file diunduh, dan riwayat
+                  tersimpan lokal di perangkat ini.
                 </p>
               </div>
 
               <div className="mt-7">
+                {installPrompt ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleInstallApp()}
+                    className="btn-outline mb-3 h-9 px-3 text-xs sm:hidden"
+                  >
+                    Install Aplikasi
+                  </button>
+                ) : null}
                 <UrlInput
                   url={url}
                   loading={loading}
@@ -509,6 +627,14 @@ export default function App() {
               onClearDone={handleClearDone}
               onClearAll={handleClearQueue}
             />
+
+            {playlist ? (
+              <PlaylistPicker
+                playlist={playlist}
+                onAddSelected={handleAddPlaylistToQueue}
+                onClose={() => setPlaylist(null)}
+              />
+            ) : null}
 
             {loading && !result ? (
               <div className="surface-card mt-6 p-5 md:p-6" aria-busy="true">
@@ -565,13 +691,13 @@ export default function App() {
             <div>
               <h3 className="text-sm font-semibold text-[var(--text-primary)]">TikTok</h3>
               <p className="mt-1.5 text-sm leading-6 text-[var(--text-secondary)]">
-                Tautan video tunggal, termasuk domain vm. dan vt.
+                Video tunggal dan slideshow foto, termasuk domain vm. dan vt.
               </p>
             </div>
             <div>
               <h3 className="text-sm font-semibold text-[var(--text-primary)]">Instagram</h3>
               <p className="mt-1.5 text-sm leading-6 text-[var(--text-secondary)]">
-                Postingan video publik dengan tautan langsung.
+                Video publik dan carousel foto dengan tautan langsung.
               </p>
             </div>
           </div>

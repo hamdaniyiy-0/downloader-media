@@ -32,6 +32,7 @@ interface TikwmMusicInfo {
   title?: string;
   author?: string;
   play?: string;
+  duration?: number;
 }
 
 interface TikwmData {
@@ -435,19 +436,54 @@ export async function inspectTikTokFallback(
   signal?: AbortSignal,
 ): Promise<InspectResultData> {
   const data = await fetchTikTokData(sourceUrl, signal);
-  const videoUrl = pickVideoUrl(data);
+  const images = (data.images ?? [])
+    .map((image) => resolveRemoteUrl(image))
+    .filter((image): image is string => Boolean(image));
+  const musicUrl = resolveRemoteUrl(data.music) || resolveRemoteUrl(data.music_info?.play);
+  const durationSeconds = Math.max(
+    0,
+    Math.round(Number(data.duration) || Number(data.music_info?.duration) || 0),
+  );
+  const title = (data.title || 'Postingan TikTok tanpa judul').trim();
+  const author = authorName(data) || 'Tidak diketahui';
 
+  if (images.length > 0) {
+    const slideshowFormat: VideoFormat = {
+      type: 'video',
+      formatId: 'slideshow',
+      label: `${images.length} Foto`,
+      resolution: 'Slideshow',
+      ext: 'mp4',
+      approxSizeBytes: 0,
+    };
+    const audioFormat: AudioFormat = {
+      type: 'audio',
+      formatId: 'mp3-320',
+      label: 'MP3 320kbps',
+      resolution: 'Audio',
+      ext: 'mp3',
+      approxSizeBytes: durationSeconds > 0 ? Math.round((320_000 * durationSeconds) / 8) : 0,
+    };
+
+    return {
+      platform: 'tiktok',
+      title,
+      author,
+      durationSeconds,
+      thumbnailUrl: images[0],
+      mediaType: 'images',
+      images,
+      ...(musicUrl ? { audioUrl: musicUrl } : {}),
+      recommendedFormat: slideshowFormat,
+      availableFormats: [slideshowFormat, ...(musicUrl ? [audioFormat] : [])],
+    };
+  }
+
+  const videoUrl = pickVideoUrl(data);
   if (!videoUrl) {
-    if (hasSlideshow(data)) {
-      throw new MediaError(
-        'Konten TikTok ini hanya berisi foto/slideshow, sehingga tidak ada video yang bisa diunduh.',
-        422,
-      );
-    }
     throw new MediaError('TikTok tidak mengembalikan stream video yang bisa diunduh.', 422);
   }
 
-  const durationSeconds = Math.max(0, Math.round(Number(data.duration) || 0));
   const width = Number(data.width) > 0 ? Number(data.width) : 0;
   const height = Number(data.height) > 0 ? Number(data.height) : 0;
   const sizeBytes = Math.round(Number(data.hd_size) || Number(data.size) || 0);
@@ -474,10 +510,11 @@ export async function inspectTikTokFallback(
 
   return {
     platform: 'tiktok',
-    title: (data.title || 'Video TikTok tanpa judul').trim(),
-    author: authorName(data) || 'Tidak diketahui',
+    title,
+    author,
     durationSeconds,
     thumbnailUrl: resolveRemoteUrl(data.cover) || resolveRemoteUrl(data.origin_cover) || '',
+    mediaType: 'video',
     ...(previewUrl ? { previewUrl } : {}),
     recommendedFormat,
     // TikTok hanya punya satu kualitas video (HD otomatis). Audio tetap

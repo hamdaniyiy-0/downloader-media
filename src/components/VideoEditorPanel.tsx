@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getApiUrl } from '../lib/api';
+import { DownloadError, requestFrameDownload } from '../lib/download';
 import type {
   AspectRatioPreset,
   AudioFadeSeconds,
@@ -19,6 +20,7 @@ import type {
 
 interface VideoEditorPanelProps {
   result: MediaInspectResult;
+  formatId?: string;
   downloadState: DownloadUiState;
   onApplyAndDownload: (edits: VideoEditOptions) => void;
   onCancelDownload: () => void;
@@ -62,7 +64,11 @@ const OUTPUT_FORMAT_OPTIONS: Array<{ value: EditOutputFormat; label: string }> =
   { value: '1080p', label: '1080p MP4' },
   { value: '720p', label: '720p MP4' },
   { value: 'mp3', label: 'Audio Saja (MP3 320kbps)' },
+  { value: 'gif', label: 'GIF Animasi (maks. 12 dtk, 640px)' },
+  { value: 'webp', label: 'Sticker WebP Animasi (maks. 12 dtk, 512px)' },
 ];
+
+const MAX_ANIMATED_SECONDS = 12;
 
 function createDefaultEdits(durationSeconds: number): VideoEditOptions {
   const safeDuration = Math.max(1, Math.round(durationSeconds || 60));
@@ -197,6 +203,7 @@ function stageLabel(downloadState: DownloadUiState): string {
 
 export function VideoEditorPanel({
   result,
+  formatId,
   downloadState,
   onApplyAndDownload,
   onCancelDownload,
@@ -211,7 +218,10 @@ export function VideoEditorPanel({
   const [loopTrim, setLoopTrim] = useState(true);
   const [previewStatus, setPreviewStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [previewReloadKey, setPreviewReloadKey] = useState(0);
+  const [frameSaving, setFrameSaving] = useState(false);
+  const [frameError, setFrameError] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const frameAbortRef = useRef<AbortController | null>(null);
 
   const previewSrc = useMemo(() => {
     const base = getApiUrl(`/api/preview?url=${encodeURIComponent(result.sourceUrl)}`);
@@ -274,6 +284,8 @@ export function VideoEditorPanel({
     parts.push(`${edits.speed}x`);
     if (edits.muted || edits.volumePercent === 0) parts.push('Bisu');
     if (edits.outputFormat === 'mp3') parts.push('MP3');
+    if (edits.outputFormat === 'gif') parts.push('GIF');
+    if (edits.outputFormat === 'webp') parts.push('WebP');
     return parts.join(' · ');
   }, [
     edits.aspectRatio,
@@ -361,6 +373,71 @@ export function VideoEditorPanel({
     setEndInput(formatTimecode(defaults.endSeconds));
     setLoopTrim(true);
     seekPreviewTo(0);
+  };
+
+  const applyPreset = (preset: 'reels' | 'ringtone') => {
+    if (preset === 'reels') {
+      setEdits((prev) => ({
+        ...prev,
+        aspectRatio: '9:16',
+        fitMode: 'fill',
+        colorPreset: 'vivid',
+        brightness: 4,
+        contrast: 112,
+        saturation: 132,
+        outputFormat: '1080p',
+      }));
+      return;
+    }
+
+    const ringtoneEnd = Math.min(maxDuration, Math.max(edits.startSeconds + 1, edits.startSeconds + 30));
+    setEdits((prev) => ({
+      ...prev,
+      endSeconds: ringtoneEnd,
+      outputFormat: 'mp3',
+      muted: false,
+      volumePercent: 100,
+      audioFadeSeconds: 1,
+    }));
+    setEndInput(formatTimecode(ringtoneEnd));
+  };
+
+  const handleSaveFrame = async () => {
+    if (frameSaving || isBusy) return;
+    const controller = new AbortController();
+    frameAbortRef.current = controller;
+    setFrameSaving(true);
+    setFrameError(null);
+
+    try {
+      const { blob, filename } = await requestFrameDownload({
+        sourceUrl: result.sourceUrl,
+        formatId,
+        edits: { ...edits, endSeconds: Math.max(edits.startSeconds + 0.1, edits.endSeconds) },
+        seconds: Math.round(previewTime * 100) / 100,
+        signal: controller.signal,
+      });
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = objectUrl;
+      anchor.download = filename;
+      anchor.rel = 'noopener';
+      anchor.style.display = 'none';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
+    } catch (error) {
+      if (error instanceof DownloadError && error.status === 499) return;
+      setFrameError(
+        error instanceof DownloadError
+          ? error.message
+          : 'Gagal mengambil frame video. Coba lagi beberapa saat lagi.',
+      );
+    } finally {
+      if (frameAbortRef.current === controller) frameAbortRef.current = null;
+      setFrameSaving(false);
+    }
   };
 
   const handleVideoTimeUpdate = () => {
@@ -565,6 +642,15 @@ export function VideoEditorPanel({
                 >
                   {isPlaying ? 'Jeda' : 'Putar'}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveFrame()}
+                  disabled={previewStatus !== 'ready' || isBusy || frameSaving}
+                  className="btn-outline h-8 px-3 text-xs"
+                  title="Simpan frame pada posisi pemutar saat ini"
+                >
+                  {frameSaving ? 'Menyimpan Frame…' : 'Simpan Frame (PNG)'}
+                </button>
                 <label className="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
                   <input
                     type="checkbox"
@@ -579,6 +665,12 @@ export function VideoEditorPanel({
                 {formatTimecode(previewTime)} / {formatTimecode(maxDuration)}
               </span>
             </div>
+
+            {frameError ? (
+              <p className="text-xs font-medium text-[var(--danger)]" role="alert">
+                {frameError}
+              </p>
+            ) : null}
 
             {/* Dual-Handle Timeline Terpadu */}
             <div className="rounded-md border border-[var(--border)] bg-[var(--surface)] p-3">
@@ -734,6 +826,27 @@ export function VideoEditorPanel({
 
         {/* Kolom Kanan: Panel Kontrol Edit */}
         <div className="space-y-4 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4">
+          {/* Preset Cepat */}
+          <div>
+            <p className="text-xs font-semibold text-[var(--text-secondary)]">Preset Cepat</p>
+            <div className="mt-2 grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => applyPreset('reels')}
+                className="rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-2 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+              >
+                Siap Reels/Shorts
+              </button>
+              <button
+                type="button"
+                onClick={() => applyPreset('ringtone')}
+                className="rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-2 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+              >
+                Nada Dering MP3
+              </button>
+            </div>
+          </div>
+
           {/* Rasio Aspek & Reframe */}
           <div>
             <p className="text-xs font-semibold text-[var(--text-secondary)]">Rasio Aspek & Crop</p>
@@ -1166,6 +1279,15 @@ export function VideoEditorPanel({
                   </option>
                 ))}
               </select>
+              {edits.outputFormat === 'gif' || edits.outputFormat === 'webp' ? (
+                <p className="mt-1.5 text-[11px] leading-4 text-[var(--warning)]">
+                  Animasi dibatasi {MAX_ANIMATED_SECONDS} detik pertama dari potongan. Durasi saat ini{' '}
+                  {Math.round(estimatedOutputDuration)} detik
+                  {estimatedOutputDuration > MAX_ANIMATED_SECONDS
+                    ? ` — otomatis dipotong ke ${MAX_ANIMATED_SECONDS} detik.`
+                    : '.'}
+                </p>
+              ) : null}
             </div>
 
             {isEditDownloading && typeof downloadState.progress === 'number' ? (
@@ -1210,7 +1332,11 @@ export function VideoEditorPanel({
               >
                 {edits.outputFormat === 'mp3'
                   ? 'Simpan Audio MP3 Sekarang'
-                  : 'Simpan Video HD Sekarang'}
+                  : edits.outputFormat === 'gif'
+                    ? 'Simpan GIF Animasi'
+                    : edits.outputFormat === 'webp'
+                      ? 'Simpan Sticker WebP'
+                      : 'Simpan Video HD Sekarang'}
               </a>
             ) : null}
           </div>

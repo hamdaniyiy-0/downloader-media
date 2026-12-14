@@ -27,3 +27,27 @@ export function extractUrlsFromText(raw: string): string[] {
 
   return urls;
 }
+
+/**
+ * Deteksi tautan playlist YouTube murni (bukan video dengan parameter list).
+ */
+export function isYouTubePlaylistUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    const host = url.hostname.toLowerCase();
+    if (
+      ![
+        'youtube.com',
+        'www.youtube.com',
+        'm.youtube.com',
+        'music.youtube.com',
+        'youtu.be',
+      ].includes(host)
+    ) {
+      return false;
+    }
+    return url.searchParams.has('list') && !url.searchParams.has('v');
+  } catch {
+    return false;
+  }
+}

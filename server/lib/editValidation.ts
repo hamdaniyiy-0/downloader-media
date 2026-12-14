@@ -7,7 +7,7 @@ export type OverlayPosition = 'bottom-left' | 'bottom-right' | 'top-center';
 export type OverlaySize = 'sm' | 'md' | 'lg';
 export type OverlayColor = 'white' | 'yellow' | 'black' | 'red';
 export type ColorPreset = 'normal' | 'vivid' | 'warm' | 'bw';
-export type EditOutputFormat = 'original' | '1080p' | '720p' | 'mp3';
+export type EditOutputFormat = 'original' | '1080p' | '720p' | 'mp3' | 'gif' | 'webp';
 export type AudioFadeSeconds = 0 | 0.5 | 1;
 
 export interface VideoEditOptions {
@@ -51,7 +51,14 @@ const OVERLAY_POSITIONS = new Set<OverlayPosition>(['bottom-left', 'bottom-right
 const OVERLAY_SIZES = new Set<OverlaySize>(['sm', 'md', 'lg']);
 const OVERLAY_COLORS = new Set<OverlayColor>(['white', 'yellow', 'black', 'red']);
 const COLOR_PRESETS = new Set<ColorPreset>(['normal', 'vivid', 'warm', 'bw']);
-const OUTPUT_FORMATS = new Set<EditOutputFormat>(['original', '1080p', '720p', 'mp3']);
+const OUTPUT_FORMATS = new Set<EditOutputFormat>([
+  'original',
+  '1080p',
+  '720p',
+  'mp3',
+  'gif',
+  'webp',
+]);
 const AUDIO_FADES = new Set<AudioFadeSeconds>([0, 0.5, 1]);
 const FORMAT_ID_PATTERN = /^[A-Za-z0-9_.+-]{1,80}$/;
 

@@ -5,6 +5,8 @@ interface TopBarProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   onClearHistory: () => void;
+  canInstall?: boolean;
+  onInstall?: () => void;
 }
 
 const NAV_ITEMS = [
@@ -14,7 +16,14 @@ const NAV_ITEMS = [
   { href: '#panduan', label: 'Panduan' },
 ];
 
-export function TopBar({ historyCount, theme, onToggleTheme, onClearHistory }: TopBarProps) {
+export function TopBar({
+  historyCount,
+  theme,
+  onToggleTheme,
+  onClearHistory,
+  canInstall = false,
+  onInstall,
+}: TopBarProps) {
   const isDark = theme === 'dark';
 
   return (
@@ -40,6 +49,15 @@ export function TopBar({ historyCount, theme, onToggleTheme, onClearHistory }: T
         </nav>
 
         <div className="flex items-center gap-2">
+          {canInstall && onInstall ? (
+            <button
+              type="button"
+              onClick={onInstall}
+              className="btn-primary hidden h-9 px-3 text-xs sm:inline-flex"
+            >
+              Install App
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={onToggleTheme}

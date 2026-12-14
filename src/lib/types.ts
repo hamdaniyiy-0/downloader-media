@@ -29,8 +29,26 @@ export interface MediaInspectResult {
   durationSeconds: number;
   thumbnailUrl: string;
   previewUrl?: string;
+  mediaType?: 'video' | 'images';
+  images?: string[];
+  audioUrl?: string;
   recommendedFormat: VideoFormat;
   availableFormats: MediaFormat[];
+}
+
+export interface PlaylistItem {
+  id: string;
+  url: string;
+  title: string;
+  author: string;
+  durationSeconds: number;
+  thumbnailUrl: string;
+}
+
+export interface PlaylistResult {
+  title: string;
+  sourceUrl: string;
+  items: PlaylistItem[];
 }
 
 export type QueueStatus = 'pending' | 'inspecting' | 'downloading' | 'done' | 'failed';
@@ -85,7 +103,7 @@ export type OverlayPosition = 'bottom-left' | 'bottom-right' | 'top-center';
 export type OverlaySize = 'sm' | 'md' | 'lg';
 export type OverlayColor = 'white' | 'yellow' | 'black' | 'red';
 export type ColorPreset = 'normal' | 'vivid' | 'warm' | 'bw';
-export type EditOutputFormat = 'original' | '1080p' | '720p' | 'mp3';
+export type EditOutputFormat = 'original' | '1080p' | '720p' | 'mp3' | 'gif' | 'webp';
 export type AudioFadeSeconds = 0 | 0.5 | 1;
 
 export interface VideoEditOptions {

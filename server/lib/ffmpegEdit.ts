@@ -110,7 +110,10 @@ export function buildFfmpegArgs(
   outputPath: string,
   edits: VideoEditOptions,
 ): string[] {
-  const inputDuration = Math.max(0.1, Number((edits.endSeconds - edits.startSeconds).toFixed(3)));
+  const isAnimatedExport = edits.outputFormat === 'gif' || edits.outputFormat === 'webp';
+  const rawInputDuration = Math.max(0.1, Number((edits.endSeconds - edits.startSeconds).toFixed(3)));
+  // GIF/WebP dibatasi 12 detik agar RAM & CPU server Railway tetap ringan.
+  const inputDuration = isAnimatedExport ? Math.min(rawInputDuration, 12) : rawInputDuration;
   const outputDuration = Math.max(0.1, Number((inputDuration / edits.speed).toFixed(3)));
 
   const args: string[] = [
@@ -230,34 +233,255 @@ export function buildFfmpegArgs(
     filterComplex = `[0:v]${chain.join(',')}[vout]`;
   }
 
-  args.push('-filter_complex', filterComplex, '-map', '[vout]');
-
-  if (edits.muted || edits.volumePercent === 0) {
-    args.push('-an');
-  } else {
-    args.push('-map', '0:a?');
-    const audioFilters = buildAudioFilters(edits, outputDuration);
-    if (audioFilters.length > 0) {
-      args.push('-af', audioFilters.join(','));
+  if (isAnimatedExport) {
+    const width = edits.outputFormat === 'gif' ? 640 : 512;
+    const base = `fps=15,scale='min(${width},iw)':-2:flags=lanczos`;
+    if (edits.outputFormat === 'gif') {
+      filterComplex +=
+        `;[vout]${base},split[gif_frames][gif_palette_src];` +
+        '[gif_palette_src]palettegen=stats_mode=diff[gif_palette];' +
+        '[gif_frames][gif_palette]paletteuse=dither=bayer:bayer_scale=3[animout]';
+    } else {
+      filterComplex += `;[vout]${base}[animout]`;
     }
-    args.push('-c:a', 'aac', '-b:a', '192k');
+    args.push('-filter_complex', filterComplex, '-map', '[animout]', '-an');
+  } else {
+    args.push('-filter_complex', filterComplex, '-map', '[vout]');
+
+    if (edits.muted || edits.volumePercent === 0) {
+      args.push('-an');
+    } else {
+      args.push('-map', '0:a?');
+      const audioFilters = buildAudioFilters(edits, outputDuration);
+      if (audioFilters.length > 0) {
+        args.push('-af', audioFilters.join(','));
+      }
+      args.push('-c:a', 'aac', '-b:a', '192k');
+    }
   }
 
-  args.push(
-    '-c:v',
-    'libx264',
-    '-preset',
-    'veryfast',
-    '-crf',
-    '22',
-    '-pix_fmt',
-    'yuv420p',
-    '-movflags',
-    '+faststart',
-    outputPath,
-  );
+  if (edits.outputFormat === 'gif') {
+    args.push('-c:v', 'gif', '-loop', '0', outputPath);
+  } else if (edits.outputFormat === 'webp') {
+    args.push(
+      '-c:v',
+      'libwebp',
+      '-lossless',
+      '0',
+      '-q:v',
+      '75',
+      '-compression_level',
+      '4',
+      '-loop',
+      '0',
+      outputPath,
+    );
+  } else {
+    args.push(
+      '-c:v',
+      'libx264',
+      '-preset',
+      'veryfast',
+      '-crf',
+      '22',
+      '-pix_fmt',
+      'yuv420p',
+      '-movflags',
+      '+faststart',
+      outputPath,
+    );
+  }
 
   return args;
+}
+
+export function buildFrameArgs(
+  inputPath: string,
+  outputPath: string,
+  edits: VideoEditOptions,
+  seconds: number,
+): string[] {
+  const preFilters: string[] = [];
+  if (edits.rotation === 90) preFilters.push('transpose=1');
+  else if (edits.rotation === 180) preFilters.push('transpose=1', 'transpose=1');
+  else if (edits.rotation === 270) preFilters.push('transpose=2');
+  if (edits.flipHorizontal) preFilters.push('hflip');
+  if (edits.flipVertical) preFilters.push('vflip');
+
+  const postFilters: string[] = [];
+  const brightnessVal = Number((edits.brightness / 100).toFixed(2));
+  const contrastVal = Number((edits.contrast / 100).toFixed(2));
+  const saturationVal =
+    edits.colorPreset === 'bw' ? 0 : Number((edits.saturation / 100).toFixed(2));
+  if (brightnessVal !== 0 || contrastVal !== 1 || saturationVal !== 1) {
+    postFilters.push(
+      `eq=brightness=${brightnessVal}:contrast=${contrastVal}:saturation=${saturationVal}`,
+    );
+  }
+  if (edits.colorPreset === 'warm') {
+    postFilters.push('colorbalance=rs=0.06:gs=0.02:bs=-0.06');
+  }
+  if (edits.overlayText.length > 0) {
+    const escaped = escapeDrawtext(edits.overlayText);
+    const fontOption = resolveDrawtextFontOption();
+    const fontSize = OVERLAY_FONT_SIZE[edits.overlaySize];
+    const posExpr = overlayPositionExpr(edits.overlayPosition);
+    const boxOrBorder = edits.overlayBg
+      ? 'box=1:boxcolor=black@0.65:boxborderw=8'
+      : `borderw=2:bordercolor=${edits.overlayColor === 'black' ? 'white@0.85' : 'black@0.75'}`;
+    postFilters.push(
+      `drawtext=${fontOption}text='${escaped}':expansion=none:fontsize=${fontSize}:fontcolor=${edits.overlayColor}:${boxOrBorder}:${posExpr}`,
+    );
+  }
+
+  let filterComplex: string;
+  if (edits.aspectRatio !== 'original') {
+    const { width, height } = resolveAspectDimensions(edits.aspectRatio, '1080p');
+    const focusRatio = Number((edits.cropFocusPercent / 100).toFixed(4));
+    if (edits.fitMode === 'fill') {
+      filterComplex = `[0:v]${[
+        ...preFilters,
+        `scale=${width}:${height}:force_original_aspect_ratio=increase`,
+        `crop=${width}:${height}:(iw-${width})*${focusRatio}:(ih-${height})*${focusRatio}`,
+        ...postFilters,
+      ].join(',')}[vout]`;
+    } else if (edits.padStyle === 'black') {
+      filterComplex = `[0:v]${[
+        ...preFilters,
+        `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
+        `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
+        ...postFilters,
+      ].join(',')}[vout]`;
+    } else {
+      const preChain = preFilters.length > 0 ? `[0:v]${preFilters.join(',')}[vpre];` : '';
+      const sourceLabel = preFilters.length > 0 ? '[vpre]' : '[0:v]';
+      const postChain = postFilters.length > 0 ? `,${postFilters.join(',')}` : '';
+      filterComplex =
+        `${preChain}${sourceLabel}split=2[fg][bg];` +
+        `[bg]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},boxblur=20:5[bg_blur];` +
+        `[fg]scale=${width}:${height}:force_original_aspect_ratio=decrease[fg_scaled];` +
+        `[bg_blur][fg_scaled]overlay=(W-w)/2:(H-h)/2${postChain}[vout]`;
+    }
+  } else {
+    filterComplex = `[0:v]${[...preFilters, ...postFilters, 'scale=trunc(iw/2)*2:trunc(ih/2)*2'].join(',')}[vout]`;
+  }
+
+  return [
+    '-y',
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-ss',
+    String(Math.max(0, seconds)),
+    '-i',
+    inputPath,
+    '-frames:v',
+    '1',
+    '-filter_complex',
+    filterComplex,
+    '-map',
+    '[vout]',
+    '-c:v',
+    'png',
+    '-pix_fmt',
+    'rgba',
+    outputPath,
+  ];
+}
+
+export async function extractVideoFrame(options: {
+  inputPath: string;
+  outputPath: string;
+  edits: VideoEditOptions;
+  seconds: number;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const args = buildFrameArgs(
+    options.inputPath,
+    options.outputPath,
+    options.edits,
+    options.seconds,
+  );
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let stderr = '';
+    let child: ReturnType<typeof spawn>;
+
+    try {
+      child = spawn('ffmpeg', args, {
+        shell: false,
+        windowsHide: true,
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+    } catch (error) {
+      reject(new MediaError('Gagal menjalankan ffmpeg untuk frame.', 500, String(error)));
+      return;
+    }
+
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
+      if (error) reject(error);
+      else resolve();
+    };
+
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      finish(new MediaError('Pengambilan frame melebihi batas waktu.', 504));
+    }, Math.min(FFMPEG_TIMEOUT_MS, 90_000));
+
+    const onAbort = () => {
+      child.kill('SIGKILL');
+      finish(new MediaError('Pengambilan frame dibatalkan.', 499));
+    };
+
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      stderr = (stderr + chunk.toString()).slice(-MAX_STDERR_BYTES);
+    });
+
+    child.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') {
+        finish(
+          new MediaError(
+            'ffmpeg belum terpasang di server sehingga frame tidak bisa diambil.',
+            503,
+            error.message,
+          ),
+        );
+        return;
+      }
+      finish(new MediaError('Gagal menjalankan ffmpeg untuk frame.', 500, error.message));
+    });
+
+    child.on('close', (code) => {
+      if (code === 0) {
+        finish();
+        return;
+      }
+      finish(
+        new MediaError(
+          'Gagal mengambil frame dari video.',
+          502,
+          stderr.trim().slice(-2000) || undefined,
+        ),
+      );
+    });
+
+    if (options.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+  });
+
+  const info = await stat(options.outputPath).catch(() => null);
+  if (!info || !info.isFile() || info.size === 0) {
+    throw new MediaError('File frame PNG kosong atau tidak ditemukan.', 502);
+  }
+  return options.outputPath;
 }
 
 export async function processEditedVideo(options: {

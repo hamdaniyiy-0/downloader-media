@@ -37,6 +37,82 @@ export function buildEditedJobFileUrl(jobId: string): string {
   return getApiUrl(`/api/download-edited/jobs/${encodeURIComponent(jobId)}/file`);
 }
 
+export function buildImagePreviewUrl(imageUrl: string): string {
+  const params = new URLSearchParams({ url: imageUrl, inline: '1' });
+  return getApiUrl(`/api/download-image?${params.toString()}`);
+}
+
+export function buildImageDownloadUrl(imageUrl: string, name: string): string {
+  const params = new URLSearchParams({ url: imageUrl, name });
+  return getApiUrl(`/api/download-image?${params.toString()}`);
+}
+
+export function buildZipDownloadUrl(sourceUrl: string): string {
+  return getApiUrl(`/api/download-zip?url=${encodeURIComponent(sourceUrl)}`);
+}
+
+export interface FrameDownloadRequest {
+  sourceUrl: string;
+  formatId?: string;
+  edits: VideoEditOptions;
+  seconds: number;
+  signal?: AbortSignal;
+}
+
+function filenameFromDisposition(header: string | null): string | undefined {
+  if (!header) return undefined;
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (utf8?.[1]) {
+    try {
+      return decodeURIComponent(utf8[1].trim());
+    } catch {
+      return utf8[1].trim();
+    }
+  }
+  const ascii = /filename="([^"]+)"/i.exec(header);
+  return ascii?.[1];
+}
+
+export async function requestFrameDownload(
+  request: FrameDownloadRequest,
+): Promise<{ blob: Blob; filename: string }> {
+  let response: Response;
+  try {
+    response = await fetch(getApiUrl('/api/frame'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: request.signal,
+      body: JSON.stringify({
+        url: request.sourceUrl,
+        formatId: request.formatId,
+        edits: request.edits,
+        seconds: request.seconds,
+      }),
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      throw new DownloadError('Pengambilan frame dibatalkan.', 499);
+    }
+    throw new DownloadError(BACKEND_UNREACHABLE_MESSAGE);
+  }
+
+  if (!response.ok) {
+    let message = 'Gagal mengambil frame video.';
+    try {
+      const payload = (await response.json()) as { error?: string };
+      if (payload.error) message = payload.error;
+    } catch {
+      // Gunakan pesan default.
+    }
+    throw new DownloadError(message, response.status);
+  }
+
+  const blob = await response.blob();
+  const filename =
+    filenameFromDisposition(response.headers.get('content-disposition')) || 'mediavault-frame.png';
+  return { blob, filename };
+}
+
 export function triggerDirectDownload(url: string, filename?: string): void {
   const anchor = document.createElement('a');
   anchor.href = url;
@@ -190,10 +266,16 @@ export async function requestEditedDownload(
 
   request.onProgress?.('downloading', 100);
 
-  const isMp3 = request.edits.outputFormat === 'mp3';
-  const ext = isMp3 ? '.mp3' : '.mp4';
+  const extension =
+    request.edits.outputFormat === 'mp3'
+      ? '.mp3'
+      : request.edits.outputFormat === 'gif'
+        ? '.gif'
+        : request.edits.outputFormat === 'webp'
+          ? '.webp'
+          : '.mp4';
   const fallbackTitle = request.sourceUrl.split('/').filter(Boolean).pop() || 'mediavault-edited';
-  const filename = serverFilename || sanitizeFilename(`${fallbackTitle} (edited)`, ext);
+  const filename = serverFilename || sanitizeFilename(`${fallbackTitle} (edited)`, extension);
 
   return {
     jobId,

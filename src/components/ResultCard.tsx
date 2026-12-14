@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { formatBytes, formatDuration } from '../lib/format';
 import { platformLabel } from '../lib/platform';
 import type { DownloadUiState, MediaInspectResult, VideoEditOptions, VideoFormat } from '../lib/types';
+import { SlideshowGallery } from './SlideshowGallery';
 import { VideoEditorPanel } from './VideoEditorPanel';
 
 interface ResultCardProps {
@@ -60,6 +61,17 @@ export function ResultCard({
   const isAudioDownloading = isDownloading && downloadState.mode === 'mp3';
   const isEditDownloading = isDownloading && downloadState.mode === 'edited';
   const showVideoPreview = Boolean(result.previewUrl) && !previewFailed;
+
+  if (result.mediaType === 'images' && (result.images?.length ?? 0) > 0) {
+    return (
+      <SlideshowGallery
+        result={result}
+        downloadState={downloadState}
+        onDownloadMp3={onDownloadMp3}
+        onRetry={onRetry}
+      />
+    );
+  }
 
   return (
     <article className="surface-card mt-6 overflow-hidden" aria-label="Hasil pemeriksaan video">
@@ -262,6 +274,7 @@ export function ResultCard({
         <div className="px-5 pb-5 md:px-6 md:pb-6">
           <VideoEditorPanel
             result={result}
+            formatId={result.platform === 'youtube' ? selectedFormat.formatId : undefined}
             downloadState={downloadState}
             onApplyAndDownload={onDownloadEdited}
             onCancelDownload={onCancelEdited}
