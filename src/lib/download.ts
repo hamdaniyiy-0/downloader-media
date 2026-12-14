@@ -113,7 +113,7 @@ export async function requestFrameDownload(
   return { blob, filename };
 }
 
-export function triggerDirectDownload(url: string, filename?: string): void {
+export function triggerDirectDownload(url: string, filename?: string): boolean {
   const anchor = document.createElement('a');
   anchor.href = url;
   if (filename) {
@@ -124,8 +124,14 @@ export function triggerDirectDownload(url: string, filename?: string): void {
   anchor.rel = 'noopener';
   anchor.style.display = 'none';
   document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
+  try {
+    anchor.click();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    anchor.remove();
+  }
 }
 
 export class DownloadError extends Error {
@@ -281,5 +287,54 @@ export async function requestEditedDownload(
     jobId,
     downloadUrl: buildEditedJobFileUrl(jobId),
     filename,
+  };
+}
+
+export async function requestMusicMp3Download(request: {
+  sourceUrl: string;
+  title: string;
+  signal?: AbortSignal;
+}): Promise<{ downloadUrl: string; filename: string; fileSizeBytes: number }> {
+  if (request.signal?.aborted) {
+    throw new DownloadError('Unduhan MP3 dibatalkan.', 499);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(buildDirectDownloadUrl({ sourceUrl: request.sourceUrl, mode: 'mp3' }), {
+      signal: request.signal,
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      throw new DownloadError('Unduhan MP3 dibatalkan.', 499);
+    }
+    throw new DownloadError(BACKEND_UNREACHABLE_MESSAGE);
+  }
+
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!response.ok || contentType.includes('application/json')) {
+    let message = `Gagal menyiapkan audio MP3 (HTTP ${response.status}).`;
+    try {
+      const payload = (await response.json()) as { error?: string };
+      if (payload?.error) message = payload.error;
+    } catch {
+      // Gunakan pesan default.
+    }
+    throw new DownloadError(message, response.status || 502);
+  }
+
+  const blob = await response.blob();
+  if (blob.size === 0) {
+    throw new DownloadError('File audio MP3 kosong. Coba lagi.', 502);
+  }
+
+  const filename =
+    filenameFromDisposition(response.headers.get('content-disposition')) ||
+    sanitizeFilename(request.title, '.mp3');
+
+  return {
+    downloadUrl: URL.createObjectURL(blob),
+    filename,
+    fileSizeBytes: blob.size,
   };
 }

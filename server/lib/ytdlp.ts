@@ -61,9 +61,29 @@ function getCookiesFile(): Promise<string | null> {
   return file;
 }
 
+const YOUTUBE_PLAYER_CLIENTS = ['tv,ios', 'android_vr', 'mweb'] as const;
+let jsRuntimeArgsCache: Promise<string[]> | null = null;
+
+/**
+ * Periksa sekali apakah yt-dlp yang terpasang mendukung `--js-runtimes node`.
+ */
+function getJsRuntimeArgs(): Promise<string[]> {
+  if (jsRuntimeArgsCache) return jsRuntimeArgsCache;
+
+  const ytdlpBin = process.env.YTDLP_BIN?.trim();
+  const command = ytdlpBin || 'python';
+  const args = ytdlpBin ? ['--help'] : ['-m', 'yt_dlp', '--help'];
+
+  jsRuntimeArgsCache = runProcess(command, args, { timeoutMs: 8_000 })
+    .then((result) => (result.stdout.includes('--js-runtimes') ? ['--js-runtimes', 'node'] : []))
+    .catch(() => []);
+
+  return jsRuntimeArgsCache;
+}
+
 async function commonYtdlpArgs(
   url: URL,
-  options: { allowPlaylist?: boolean } = {},
+  options: { allowPlaylist?: boolean; playerClient?: string } = {},
 ): Promise<string[]> {
   const args = ['--no-warnings', '--quiet', '--no-progress'];
   if (!options.allowPlaylist) {
@@ -72,8 +92,9 @@ async function commonYtdlpArgs(
   const platform = platformFromUrl(url);
 
   if (platform === 'youtube' || platform === 'youtube-music') {
-    // Client android+web lebih tahan blokir IP data center dibanding client default.
-    args.push('--extractor-args', 'youtube:player_client=android,web');
+    const client = options.playerClient ?? YOUTUBE_PLAYER_CLIENTS[0];
+    args.push('--extractor-args', `youtube:player_client=${client}`);
+    args.push(...(await getJsRuntimeArgs()));
   }
 
   if (platform === 'tiktok' || platform === 'instagram') {
@@ -235,6 +256,7 @@ export interface InspectResultData {
   images?: string[];
   audioUrl?: string;
   album?: string;
+  warning?: string;
   recommendedFormat: VideoFormat | AudioFormat;
   availableFormats: Array<VideoFormat | AudioFormat>;
 }
@@ -858,18 +880,148 @@ function normalizeInspect(raw: RawInfo, sourceUrl: URL, durationSeconds: number)
   };
 }
 
+function isYouTubeBotOrForbiddenError(error: MediaError): boolean {
+  if (error.status === 403) return true;
+  const combined = `${error.message} ${error.detail ?? ''}`.toLowerCase();
+  return (
+    combined.includes('bot') ||
+    combined.includes('sign in to confirm') ||
+    combined.includes('403') ||
+    combined.includes('forbidden') ||
+    combined.includes('cookies')
+  );
+}
+
+async function runYoutubeWithClientFallback<T>(
+  fn: (playerClient: string) => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  let lastError: MediaError | undefined;
+  for (let index = 0; index < YOUTUBE_PLAYER_CLIENTS.length; index += 1) {
+    const client = YOUTUBE_PLAYER_CLIENTS[index];
+    try {
+      return await fn(client);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      const mediaError =
+        error instanceof MediaError
+          ? error
+          : new MediaError('Gagal memproses media YouTube.', 502);
+      lastError = mediaError;
+      if (!isYouTubeBotOrForbiddenError(mediaError) || index === YOUTUBE_PLAYER_CLIENTS.length - 1) {
+        throw mediaError;
+      }
+      console.warn(
+        `[yt-dlp] Client YouTube "${client}" terkena blokir/403, mencoba client berikutnya...`,
+      );
+    }
+  }
+  throw lastError ?? new MediaError('Gagal memproses media YouTube.', 502);
+}
+
+async function inspectYouTubeOembedFallback(
+  url: URL,
+  platform: 'youtube' | 'youtube-music',
+  signal?: AbortSignal,
+): Promise<InspectResultData> {
+  const videoId = url.searchParams.get('v');
+  const canonicalUrl = videoId
+    ? `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`
+    : url.toString();
+  const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  const onAbort = () => controller.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    const response = await fetch(oembedUrl, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json', 'User-Agent': BROWSER_USER_AGENT },
+    });
+    if (!response.ok) {
+      throw new MediaError(`YouTube oEmbed membalas HTTP ${response.status}`, 502);
+    }
+    const payload = (await response.json()) as {
+      title?: string;
+      author_name?: string;
+      thumbnail_url?: string;
+    };
+    const title = (payload.title || '').trim();
+    if (!title) {
+      throw new MediaError('Metadata oEmbed YouTube kosong.', 422);
+    }
+
+    const audioFormat: AudioFormat = {
+      type: 'audio',
+      formatId: 'mp3-320',
+      label: 'MP3 320kbps',
+      resolution: 'Audio',
+      ext: 'mp3',
+      approxSizeBytes: 0,
+    };
+    const warning =
+      'Stream YouTube dibatasi verifikasi bot di IP server. Tambahkan YTDLP_COOKIES_B64 jika unduhan gagal.';
+
+    if (platform === 'youtube-music') {
+      return {
+        platform,
+        title,
+        author: (payload.author_name || 'Tidak diketahui').trim(),
+        durationSeconds: 0,
+        thumbnailUrl: payload.thumbnail_url || '',
+        mediaType: 'audio',
+        warning,
+        recommendedFormat: audioFormat,
+        availableFormats: [audioFormat],
+      };
+    }
+
+    const fallbackVideo: VideoFormat = {
+      type: 'video',
+      formatId: 'best',
+      label: 'Video HD (Otomatis)',
+      resolution: 'HD',
+      ext: 'mp4',
+      approxSizeBytes: 0,
+    };
+    return {
+      platform,
+      title,
+      author: (payload.author_name || 'Tidak diketahui').trim(),
+      durationSeconds: 0,
+      thumbnailUrl: payload.thumbnail_url || '',
+      warning,
+      recommendedFormat: fallbackVideo,
+      availableFormats: [fallbackVideo, audioFormat],
+    };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
 async function inspectWithYtdlp(url: URL, signal?: AbortSignal): Promise<InspectResultData> {
-  const args = [
-    '--dump-single-json',
-    '--skip-download',
-    ...(await commonYtdlpArgs(url)),
-    url.toString(),
-  ];
-  const result = await runYtdlpWithRetry(args, {
-    timeoutMs: INSPECT_TIMEOUT_MS,
-    fallbackMessage: 'Metadata video tidak dapat diambil. Coba lagi.',
-    signal,
-  });
+  const platform = platformFromUrl(url);
+  const runOnce = async (playerClient?: string) => {
+    const args = [
+      '--dump-single-json',
+      '--skip-download',
+      ...(await commonYtdlpArgs(url, { playerClient })),
+      url.toString(),
+    ];
+    return runYtdlpWithRetry(args, {
+      timeoutMs: INSPECT_TIMEOUT_MS,
+      fallbackMessage: 'Metadata video tidak dapat diambil. Coba lagi.',
+      signal,
+    });
+  };
+
+  const result =
+    platform === 'youtube' || platform === 'youtube-music'
+      ? await runYoutubeWithClientFallback(runOnce, signal)
+      : await runOnce();
 
   let raw: RawInfo;
   try {
@@ -919,7 +1071,27 @@ export async function inspectMedia(url: URL, signal?: AbortSignal): Promise<Insp
         ? error
         : new MediaError('Metadata video tidak dapat diambil. Coba lagi.', 502);
 
-    if (signal?.aborted || platformFromUrl(url) !== 'tiktok') {
+    const platform = platformFromUrl(url);
+    if (
+      !signal?.aborted &&
+      (platform === 'youtube' || platform === 'youtube-music') &&
+      isYouTubeBotOrForbiddenError(mediaError)
+    ) {
+      console.warn(
+        `[inspect] yt-dlp terkena bot-check untuk ${platform}, mencoba fallback YouTube oEmbed...`,
+      );
+      try {
+        return await inspectYouTubeOembedFallback(url, platform, signal);
+      } catch (oembedError) {
+        console.warn(
+          `[inspect] Fallback YouTube oEmbed gagal: ${
+            oembedError instanceof Error ? oembedError.message : String(oembedError)
+          }`,
+        );
+      }
+    }
+
+    if (signal?.aborted || platform !== 'tiktok') {
       throw mediaError;
     }
 
@@ -1073,8 +1245,14 @@ export interface DownloadOptions {
 }
 
 async function downloadWithYtdlp(options: DownloadOptions): Promise<string> {
+  const platform = platformFromUrl(options.url);
   const template = path.join(options.directory, 'media.%(ext)s');
-  const args = [...(await commonYtdlpArgs(options.url)), '--no-mtime', '--no-part'];
+  const buildArgs = async (playerClient?: string) => {
+    const args = [
+      ...(await commonYtdlpArgs(options.url, { playerClient })),
+      '--no-mtime',
+      '--no-part',
+    ];
 
   if (options.mode === 'mp3') {
     args.push('-x', '--audio-format', 'mp3', '--audio-quality', '320K');
@@ -1116,23 +1294,38 @@ async function downloadWithYtdlp(options: DownloadOptions): Promise<string> {
       'mp4',
     );
   }
+  return args;
+};
 
-  args.push('-o', template, options.url.toString());
+  const cleanup = async () => {
+    // Hapus sisa file dari percobaan sebelumnya agar tidak terbaca sebagai hasil unduhan.
+    const leftover = await readdir(options.directory).catch(() => [] as string[]);
+    await Promise.all(
+      leftover
+        .filter((file) => file.startsWith('media.'))
+        .map((file) => rm(path.join(options.directory, file), { force: true }).catch(() => undefined)),
+    );
+  };
 
-  await runYtdlpWithRetry(args, {
-    timeoutMs: DOWNLOAD_TIMEOUT_MS,
-    fallbackMessage: 'Unduhan gagal diproses. Coba lagi.',
-    signal: options.signal,
-    cleanup: async () => {
-      // Hapus sisa file dari percobaan sebelumnya agar tidak terbaca sebagai hasil unduhan.
-      const leftover = await readdir(options.directory).catch(() => [] as string[]);
-      await Promise.all(
-        leftover
-          .filter((file) => file.startsWith('media.'))
-          .map((file) => rm(path.join(options.directory, file), { force: true }).catch(() => undefined)),
-      );
-    },
-  });
+  const runOnce = async (playerClient?: string) => {
+    const args = await buildArgs(playerClient);
+    args.push('-o', template, options.url.toString());
+    await runYtdlpWithRetry(args, {
+      timeoutMs: DOWNLOAD_TIMEOUT_MS,
+      fallbackMessage: 'Unduhan gagal diproses. Coba lagi.',
+      signal: options.signal,
+      cleanup,
+    });
+  };
+
+  if (platform === 'youtube' || platform === 'youtube-music') {
+    await runYoutubeWithClientFallback(async (client) => {
+      await cleanup();
+      await runOnce(client);
+    }, options.signal);
+  } else {
+    await runOnce();
+  }
 
   const expectedExt = options.mode === 'mp3' ? '.mp3' : '.mp4';
   const files = (await readdir(options.directory)).filter(
@@ -1200,24 +1393,37 @@ export async function downloadMusicAudio(options: MusicAudioOptions): Promise<st
     const baseArgs = ['--no-warnings', '--quiet', '--no-progress'];
     const cookiesFile = await getCookiesFile();
     if (cookiesFile) baseArgs.push('--cookies', cookiesFile);
-    baseArgs.push('--extractor-args', 'youtube:player_client=android,web');
+    const jsRuntimeArgs = await getJsRuntimeArgs();
 
     const artist = cleanSearchPart(options.artist);
     const title = cleanSearchPart(options.title);
-    const queries = [
+    const ytQueries = [
       `ytsearch1:${artist} - ${title} official audio`,
       `ytsearch1:${artist} - ${title}`,
     ];
 
     let lastError: MediaError | undefined;
-    for (let index = 0; index < queries.length; index += 1) {
+    for (let index = 0; index < ytQueries.length; index += 1) {
       try {
-        await runYtdlpWithRetry([...baseArgs, ...outputArgs, queries[index]], {
-          timeoutMs: DOWNLOAD_TIMEOUT_MS,
-          fallbackMessage: 'Audio lagu tidak ditemukan di YouTube. Coba lagu lain.',
-          signal: options.signal,
-          cleanup,
-        });
+        await runYoutubeWithClientFallback(async (client) => {
+          await cleanup();
+          await runYtdlpWithRetry(
+            [
+              ...baseArgs,
+              ...jsRuntimeArgs,
+              '--extractor-args',
+              `youtube:player_client=${client}`,
+              ...outputArgs,
+              ytQueries[index],
+            ],
+            {
+              timeoutMs: DOWNLOAD_TIMEOUT_MS,
+              fallbackMessage: 'Audio lagu tidak ditemukan di YouTube. Coba lagu lain.',
+              signal: options.signal,
+              cleanup,
+            },
+          );
+        }, options.signal);
         lastError = undefined;
         break;
       } catch (error) {
@@ -1227,22 +1433,51 @@ export async function downloadMusicAudio(options: MusicAudioOptions): Promise<st
             ? error
             : new MediaError('Audio lagu tidak ditemukan di YouTube. Coba lagu lain.', 502);
         console.warn(
-          `[music] Pencarian Spotify gagal (${index + 1}/${queries.length}): ${lastError.message}`,
+          `[music] Pencarian YouTube Spotify gagal (${index + 1}/${ytQueries.length}): ${lastError.message}`,
         );
         await cleanup();
-        if (index === queries.length - 1) throw lastError;
       }
     }
 
-    if (lastError) throw lastError;
+    if (lastError) {
+      console.warn('[music] Mencoba fallback pencarian audio Spotify lewat SoundCloud (scsearch1)...');
+      try {
+        await cleanup();
+        await runYtdlpWithRetry(
+          [...baseArgs, ...outputArgs, `scsearch1:${artist} - ${title}`],
+          {
+            timeoutMs: DOWNLOAD_TIMEOUT_MS,
+            fallbackMessage: 'Audio lagu tidak ditemukan di YouTube maupun SoundCloud.',
+            signal: options.signal,
+            cleanup,
+          },
+        );
+        lastError = undefined;
+      } catch (scError) {
+        if (options.signal?.aborted) throw scError;
+        const scMediaError =
+          scError instanceof MediaError
+            ? scError
+            : new MediaError('Audio lagu tidak ditemukan di YouTube maupun SoundCloud.', 502);
+        console.warn(`[music] Fallback SoundCloud Spotify gagal: ${scMediaError.message}`);
+        throw lastError;
+      }
+    }
   } else {
-    const args = [...(await commonYtdlpArgs(options.url)), ...outputArgs, options.url.toString()];
-    await runYtdlpWithRetry(args, {
-      timeoutMs: DOWNLOAD_TIMEOUT_MS,
-      fallbackMessage: 'Unduhan audio MP3 gagal diproses. Coba lagi.',
-      signal: options.signal,
-      cleanup,
-    });
+    await runYoutubeWithClientFallback(async (client) => {
+      await cleanup();
+      const args = [
+        ...(await commonYtdlpArgs(options.url, { playerClient: client })),
+        ...outputArgs,
+        options.url.toString(),
+      ];
+      await runYtdlpWithRetry(args, {
+        timeoutMs: DOWNLOAD_TIMEOUT_MS,
+        fallbackMessage: 'Unduhan audio MP3 gagal diproses. Coba lagi.',
+        signal: options.signal,
+        cleanup,
+      });
+    }, options.signal);
   }
 
   const files = (await readdir(options.directory)).filter(

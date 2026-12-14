@@ -104,9 +104,19 @@ export function MusicResultCard({
               disabled={isDownloading}
               className="btn-primary h-10 whitespace-nowrap text-sm"
             >
-              {isAudioDownloading ? 'Mengunduh…' : 'Unduh MP3 (320kbps + Cover)'}
+              {isAudioDownloading
+                ? downloadState.stage === 'preparing'
+                  ? 'Mencari & menyematkan cover…'
+                  : 'Mengunduh…'
+                : 'Unduh MP3 (320kbps + Cover)'}
             </button>
           </div>
+
+          {result.warning ? (
+            <p className="mt-3 rounded-md border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+              {result.warning}
+            </p>
+          ) : null}
 
           <div className="mt-3 min-h-5" aria-live="polite">
             {isDownloading ? (
@@ -117,10 +127,11 @@ export function MusicResultCard({
             {downloadState.status === 'done' ? (
               <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
                 <p className="mono text-[13px] font-medium text-[var(--success)]">
-                  Siap disimpan
-                  {downloadState.downloadUrl ? ' — ketuk tombol jika unduhan belum mulai' : ''}
+                  {downloadState.manualSaveRequired && downloadState.downloadUrl
+                    ? 'Siap disimpan — ketuk tombol jika unduhan belum mulai'
+                    : 'Unduhan MP3 dimulai — cek folder Unduhan perangkat Anda.'}
                 </p>
-                {downloadState.downloadUrl ? (
+                {downloadState.manualSaveRequired && downloadState.downloadUrl ? (
                   <a
                     href={downloadState.downloadUrl}
                     download={downloadState.filename || true}

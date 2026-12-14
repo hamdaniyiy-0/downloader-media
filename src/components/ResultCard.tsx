@@ -218,6 +218,12 @@ export function ResultCard({
             </div>
           </div>
 
+          {result.warning ? (
+            <p className="mt-3 rounded-md border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+              {result.warning}
+            </p>
+          ) : null}
+
           <div className="mt-3 min-h-5" aria-live="polite">
             {downloadState.status === 'downloading' ? (
               <p className="mono text-[13px] text-[var(--text-secondary)]">
@@ -237,9 +243,11 @@ export function ResultCard({
             {downloadState.status === 'done' ? (
               <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
                 <p className="mono text-[13px] font-medium text-[var(--success)]">
-                  Siap disimpan{downloadState.downloadUrl ? ' — ketuk tombol jika unduhan belum mulai' : ''}
+                  {downloadState.manualSaveRequired && downloadState.downloadUrl
+                    ? 'Siap disimpan — ketuk tombol jika unduhan belum mulai'
+                    : 'Unduhan dimulai — cek folder Unduhan perangkat Anda.'}
                 </p>
-                {downloadState.downloadUrl ? (
+                {downloadState.manualSaveRequired && downloadState.downloadUrl ? (
                   <a
                     href={downloadState.downloadUrl}
                     download={downloadState.filename || true}

@@ -11,6 +11,7 @@ import {
   buildDirectDownloadUrl,
   DownloadError,
   requestEditedDownload,
+  requestMusicMp3Download,
   triggerDirectDownload,
 } from './lib/download';
 import { formatBytes, sanitizeFilename } from './lib/format';
@@ -102,8 +103,17 @@ export default function App() {
   const downloadInFlight = useRef(false);
   const editorOpenRef = useRef(false);
   const editAbortControllerRef = useRef<AbortController | null>(null);
+  const musicObjectUrlRef = useRef<string | null>(null);
   const lastAttempt = useRef<LastAttempt | null>(null);
   const shareHandled = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (musicObjectUrlRef.current) {
+        URL.revokeObjectURL(musicObjectUrlRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -206,7 +216,7 @@ export default function App() {
     const downloadUrl = buildDirectDownloadUrl({ sourceUrl: source.sourceUrl, mode, formatId });
     const filename = sanitizeFilename(source.title, mode === 'mp3' ? '.mp3' : '.mp4');
 
-    triggerDirectDownload(downloadUrl, filename);
+    const triggered = triggerDirectDownload(downloadUrl, filename);
     addHistory(
       createHistoryItem({
         sourceUrl: source.sourceUrl,
@@ -218,7 +228,73 @@ export default function App() {
         fileSizeLabel: formatBytes(approxSizeBytes),
       }),
     );
-    setDownloadState({ status: 'done', mode, downloadUrl, filename });
+    setDownloadState({
+      status: 'done',
+      mode,
+      downloadUrl,
+      filename,
+      manualSaveRequired: !triggered,
+    });
+  }
+
+  async function startMusicMp3Download(
+    source: DownloadSource,
+    formatLabel: string,
+    approxSizeBytes = 0,
+    throwOnError = false,
+  ) {
+    if (downloadInFlight.current) return;
+
+    downloadInFlight.current = true;
+    lastAttempt.current = { source, mode: 'mp3', formatLabel };
+    setDownloadState({ status: 'downloading', mode: 'mp3', stage: 'preparing' });
+
+    try {
+      const ready = await requestMusicMp3Download({
+        sourceUrl: source.sourceUrl,
+        title: source.title,
+      });
+
+      if (musicObjectUrlRef.current) {
+        URL.revokeObjectURL(musicObjectUrlRef.current);
+      }
+      musicObjectUrlRef.current = ready.downloadUrl;
+
+      const triggered = triggerDirectDownload(ready.downloadUrl, ready.filename);
+      addHistory(
+        createHistoryItem({
+          sourceUrl: source.sourceUrl,
+          platform: source.platform,
+          title: source.title,
+          author: source.author,
+          thumbnailUrl: source.thumbnailUrl,
+          formatLabel,
+          fileSizeLabel: formatBytes(ready.fileSizeBytes || approxSizeBytes),
+        }),
+      );
+      setDownloadState({
+        status: 'done',
+        mode: 'mp3',
+        downloadUrl: ready.downloadUrl,
+        filename: ready.filename,
+        manualSaveRequired: !triggered,
+      });
+    } catch (downloadError) {
+      const message =
+        downloadError instanceof DownloadError
+          ? downloadError.message
+          : 'Unduhan MP3 gagal diproses. Coba lagi beberapa saat lagi.';
+      setDownloadState({
+        status: 'failed',
+        mode: 'mp3',
+        error: message,
+      });
+      if (throwOnError) {
+        throw downloadError;
+      }
+    } finally {
+      downloadInFlight.current = false;
+    }
   }
 
   async function startEditedDownload(
@@ -249,7 +325,7 @@ export default function App() {
           );
         },
       });
-      triggerDirectDownload(ready.downloadUrl, ready.filename);
+      const triggered = triggerDirectDownload(ready.downloadUrl, ready.filename);
       const editedLabel =
         edits.outputFormat === 'mp3'
           ? '320kbps MP3 (Edited)'
@@ -276,6 +352,7 @@ export default function App() {
         mode: 'edited',
         downloadUrl: ready.downloadUrl,
         filename: ready.filename,
+        manualSaveRequired: !triggered,
       });
     } catch (downloadError) {
       if (downloadError instanceof DownloadError && downloadError.status === 499) {
@@ -368,31 +445,45 @@ export default function App() {
               data.mediaType === 'audio' ||
               data.platform === 'spotify' ||
               data.platform === 'youtube-music';
-            const mode = wantsMp3 ? 'mp3' : 'hd';
-            const formatId =
-              data.platform === 'youtube' && data.recommendedFormat.type === 'video'
-                ? data.recommendedFormat.formatId
-                : undefined;
-            const downloadUrl = buildDirectDownloadUrl({
-              sourceUrl: data.sourceUrl,
-              mode,
-              formatId,
-            });
-            const formatLabel = wantsMp3 ? 'MP3 320kbps + Cover' : data.recommendedFormat.label;
-            const filename = sanitizeFilename(data.title, wantsMp3 ? '.mp3' : '.mp4');
-            triggerDirectDownload(downloadUrl, filename);
-            addHistory(
-              createHistoryItem({
+            if (wantsMp3) {
+              await startMusicMp3Download(
+                data,
+                'MP3 320kbps + Cover',
+                data.recommendedFormat.approxSizeBytes,
+                true,
+              );
+            } else {
+              const formatId =
+                data.platform === 'youtube' && data.recommendedFormat.type === 'video'
+                  ? data.recommendedFormat.formatId
+                  : undefined;
+              const downloadUrl = buildDirectDownloadUrl({
                 sourceUrl: data.sourceUrl,
-                platform: data.platform,
-                title: data.title,
-                author: data.author,
-                thumbnailUrl: data.thumbnailUrl,
-                formatLabel,
-                fileSizeLabel: formatBytes(data.recommendedFormat.approxSizeBytes),
-              }),
-            );
-            setDownloadState({ status: 'done', mode, downloadUrl, filename });
+                mode: 'hd',
+                formatId,
+              });
+              const formatLabel = data.recommendedFormat.label;
+              const filename = sanitizeFilename(data.title, '.mp4');
+              const triggered = triggerDirectDownload(downloadUrl, filename);
+              addHistory(
+                createHistoryItem({
+                  sourceUrl: data.sourceUrl,
+                  platform: data.platform,
+                  title: data.title,
+                  author: data.author,
+                  thumbnailUrl: data.thumbnailUrl,
+                  formatLabel,
+                  fileSizeLabel: formatBytes(data.recommendedFormat.approxSizeBytes),
+                }),
+              );
+              setDownloadState({
+                status: 'done',
+                mode: 'hd',
+                downloadUrl,
+                filename,
+                manualSaveRequired: !triggered,
+              });
+            }
           }
 
           updateQueueItem(item.id, { status: 'done' });
@@ -552,7 +643,7 @@ export default function App() {
     if (!result) return;
     const audioFormat = result.availableFormats.find((format) => format.type === 'audio');
     const formatLabel = isMusicResult ? 'MP3 320kbps + Cover' : '320kbps MP3';
-    startDownload(result, 'mp3', undefined, formatLabel, audioFormat?.approxSizeBytes ?? 0);
+    void startMusicMp3Download(result, formatLabel, audioFormat?.approxSizeBytes ?? 0);
   };
 
   const handleToggleEditor = () => {
@@ -578,8 +669,12 @@ export default function App() {
       void startEditedDownload(attempt.source, attempt.formatId, attempt.formatLabel, attempt.edits);
       return;
     }
-    if (attempt.mode !== 'edited') {
-      void startDownload(attempt.source, attempt.mode, attempt.formatId, attempt.formatLabel);
+    if (attempt.mode === 'mp3') {
+      void startMusicMp3Download(attempt.source, attempt.formatLabel);
+      return;
+    }
+    if (attempt.mode === 'hd') {
+      startDownload(attempt.source, 'hd', attempt.formatId, attempt.formatLabel);
     }
   };
 
@@ -619,15 +714,6 @@ export default function App() {
               </div>
 
               <div className="mt-7">
-                {installPrompt ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleInstallApp()}
-                    className="btn-outline mb-3 h-9 px-3 text-xs sm:hidden"
-                  >
-                    Install Aplikasi
-                  </button>
-                ) : null}
                 <UrlInput
                   url={url}
                   loading={loading}

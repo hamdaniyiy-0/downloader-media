@@ -53,7 +53,7 @@ export function TopBar({
             <button
               type="button"
               onClick={onInstall}
-              className="btn-primary hidden h-9 px-3 text-xs sm:inline-flex"
+              className="btn-primary inline-flex h-9 px-3 text-xs"
             >
               Install App
             </button>

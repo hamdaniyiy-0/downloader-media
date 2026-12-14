@@ -33,6 +33,7 @@ export interface MediaInspectResult {
   images?: string[];
   audioUrl?: string;
   album?: string;
+  warning?: string;
   recommendedFormat: MediaFormat;
   availableFormats: MediaFormat[];
 }
@@ -94,6 +95,7 @@ export interface DownloadUiState {
   error?: string;
   downloadUrl?: string;
   filename?: string;
+  manualSaveRequired?: boolean;
 }
 
 export type AspectRatioPreset = 'original' | '9:16' | '1:1' | '16:9';
