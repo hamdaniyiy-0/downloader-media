@@ -1,8 +1,12 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { MediaError } from './mediaError.js';
+import { downloadTikTokFallback, inspectTikTokFallback } from './tiktokFallback.js';
 import { platformFromUrl, type SupportedPlatform } from './validateUrl.js';
+
+export { MediaError } from './mediaError.js';
 
 const INSPECT_TIMEOUT_MS = 45_000;
 const DOWNLOAD_TIMEOUT_MS = Number(process.env.MEDIAVAULT_DOWNLOAD_TIMEOUT_MS || 300_000);
@@ -12,22 +16,81 @@ const MAX_LOGGED_STDERR_CHARS = 8_000;
 const NETWORK_ATTEMPTS = 3;
 const NETWORK_RETRY_DELAY_MS = 600;
 const BROWSER_USER_AGENT =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const COOKIES_FILENAME = 'ytdlp-cookies.txt';
 
-function commonYtdlpArgs(url: URL): string[] {
+let cookiesCache: { raw: string; file: Promise<string | null> } | null = null;
+
+/**
+ * Decode YTDLP_COOKIES_B64 (format Netscape cookies.txt) ke file sementara.
+ * Berguna untuk YouTube/Instagram yang meminta login pada IP data center.
+ */
+function getCookiesFile(): Promise<string | null> {
+  const raw = process.env.YTDLP_COOKIES_B64?.trim();
+  if (!raw) return Promise.resolve(null);
+  if (cookiesCache?.raw === raw) return cookiesCache.file;
+
+  const file = (async () => {
+    try {
+      const decoded = Buffer.from(raw, 'base64').toString('utf8');
+      if (!decoded.trim()) {
+        console.warn('[yt-dlp] YTDLP_COOKIES_B64 kosong setelah di-decode. Cookies diabaikan.');
+        return null;
+      }
+      if (!decoded.includes('Netscape HTTP Cookie File')) {
+        console.warn(
+          '[yt-dlp] Peringatan: YTDLP_COOKIES_B64 tidak terlihat seperti cookies.txt format Netscape.',
+        );
+      }
+
+      // Railway/Linux memakai /tmp; Windows memakai direktori temp OS.
+      const directory = process.platform === 'win32' ? os.tmpdir() : '/tmp';
+      await mkdir(directory, { recursive: true });
+      const cookiesPath = path.join(directory, COOKIES_FILENAME);
+      await writeFile(cookiesPath, decoded, { mode: 0o600 });
+      console.log(`[yt-dlp] Cookies dari YTDLP_COOKIES_B64 dimuat: ${cookiesPath}`);
+      return cookiesPath;
+    } catch (error) {
+      console.error('[yt-dlp] Gagal menyiapkan YTDLP_COOKIES_B64:', error);
+      return null;
+    }
+  })();
+
+  cookiesCache = { raw, file };
+  return file;
+}
+
+async function commonYtdlpArgs(url: URL): Promise<string[]> {
   const args = ['--no-warnings', '--no-playlist', '--quiet', '--no-progress'];
   const platform = platformFromUrl(url);
+
+  if (platform === 'youtube') {
+    // Client android+web lebih tahan blokir IP data center dibanding client default.
+    args.push('--extractor-args', 'youtube:player_client=android,web');
+  }
 
   if (platform === 'tiktok' || platform === 'instagram') {
     args.push('--user-agent', BROWSER_USER_AGENT);
   }
 
   if (platform === 'tiktok') {
-    args.push('--impersonate', 'chrome', '--referer', 'https://www.tiktok.com/');
+    args.push(
+      '--extractor-args',
+      'tiktok:api_hostname=api22-normal-c-useast2a.tiktokv.com',
+      '--impersonate',
+      'chrome',
+      '--referer',
+      'https://www.tiktok.com/',
+    );
     const chainToken = process.env.TIKTOK_CHAIN_TOKEN?.trim();
     if (chainToken) {
       args.push('--add-header', `Cookie:tt_chain_token=${chainToken}`);
     }
+  }
+
+  const cookiesFile = await getCookiesFile();
+  if (cookiesFile) {
+    args.push('--cookies', cookiesFile);
   }
 
   return args;
@@ -158,18 +221,6 @@ export interface InspectResultData {
   availableFormats: Array<VideoFormat | AudioFormat>;
 }
 
-export class MediaError extends Error {
-  status: number;
-  detail?: string;
-
-  constructor(message: string, status = 502, detail?: string) {
-    super(message);
-    this.name = 'MediaError';
-    this.status = status;
-    this.detail = detail;
-  }
-}
-
 class TimeoutError extends Error {}
 class AbortError extends Error {}
 
@@ -295,13 +346,17 @@ function runProcess(
         return;
       }
 
-      // Jangan telan pesan asli yt-dlp: tampilkan penuh di terminal server.
-      console.error('YT-DLP ERROR:', stderr.trim() || `exit code ${code ?? 'unknown'}`);
+      // Jangan telan pesan asli yt-dlp: tampilkan penuh di terminal server
+      // (Railway Deploy Logs) agar penyebab blokir cloud bisa dipantau.
+      const rawStderr = stderr.trim();
+      console.error(
+        `[yt-dlp] Proses gagal (exit code ${code ?? 'unknown'}). stderr lengkap:\n${rawStderr || '(stderr kosong)'}`,
+      );
       const mediaError = mediaErrorFromOutput(
         stderr,
         `yt-dlp berhenti dengan exit code ${code ?? 'unknown'} tanpa pesan detail.`,
       );
-      mediaError.detail = stderr.trim().slice(-MAX_LOGGED_STDERR_CHARS) || undefined;
+      mediaError.detail = rawStderr.slice(-MAX_LOGGED_STDERR_CHARS) || undefined;
       finish(mediaError);
     });
 
@@ -318,27 +373,68 @@ function mediaErrorFromOutput(output: string, fallback: string): MediaError {
   const trimmed = output.trim().slice(-MAX_LOGGED_STDERR_CHARS);
   const text = trimmed.toLowerCase();
 
+  // Konten tanpa video (foto/slideshow) dibedakan dari video privat.
+  if (
+    text.includes('no video in this post') ||
+    text.includes('there is no video') ||
+    text.includes('does not contain video') ||
+    text.includes('no video could be found') ||
+    text.includes('no video formats found') ||
+    text.includes('photo post') ||
+    text.includes('slideshow')
+  ) {
+    return new MediaError(
+      'Konten ini tidak memiliki stream video (kemungkinan hanya foto/slideshow) atau formatnya tidak didukung.',
+      422,
+    );
+  }
+
+  // Butuh login/verifikasi bot: jangan disamakan dengan video privat.
+  if (
+    text.includes('sign in to confirm') ||
+    text.includes('confirm you’re not a bot') ||
+    text.includes("confirm you're not a bot") ||
+    text.includes('login required') ||
+    text.includes('requires authentication') ||
+    text.includes('cookies') ||
+    text.includes('account') ||
+    text.includes('age-restricted') ||
+    text.includes('age restricted') ||
+    text.includes('inappropriate for some users') ||
+    text.includes('captcha')
+  ) {
+    return new MediaError(
+      'Platform meminta login/verifikasi bot. Tambahkan cookies yt-dlp di server (YTDLP_COOKIES_B64) atau coba lagi nanti.',
+      403,
+      trimmed || undefined,
+    );
+  }
+
   if (
     text.includes('private video') ||
     text.includes('this video is private') ||
     text.includes('video is unavailable') ||
     text.includes('has been removed') ||
-    text.includes('not available') ||
-    text.includes('login required') ||
-    text.includes('requested content is not available')
+    text.includes('not available in your country') ||
+    text.includes('requested content is not available') ||
+    text.includes('this content is not available')
   ) {
-    return new MediaError('Video bersifat privat atau dibatasi platform.', 422);
+    return new MediaError('Video bersifat privat, dihapus, atau dibatasi wilayah.', 422);
   }
 
   if (
-    text.includes('sign in to confirm') ||
-    text.includes('confirm you’re not a bot') ||
-    text.includes("confirm you're not a bot") ||
-    text.includes('captcha') ||
     text.includes('too many requests') ||
-    text.includes('rate-limit')
+    text.includes('rate-limit') ||
+    text.includes('rate limit')
   ) {
     return new MediaError('Platform membatasi akses saat ini. Coba lagi beberapa saat lagi.', 429);
+  }
+
+  if (text.includes('ip address is blocked') || text.includes('blocked from accessing')) {
+    return new MediaError(
+      'Platform memblokir akses dari IP server untuk konten ini. Coba konten lain atau gunakan koneksi lain.',
+      403,
+    );
   }
 
   if (text.includes('http error 403') || text.includes('403 forbidden')) {
@@ -350,13 +446,6 @@ function mediaErrorFromOutput(output: string, fallback: string): MediaError {
       `Platform menolak request (HTTP 405). Detail yt-dlp: ${trimmed}`,
       502,
       trimmed || undefined,
-    );
-  }
-
-  if (text.includes('ip address is blocked') || text.includes('blocked from accessing')) {
-    return new MediaError(
-      'Platform memblokir akses dari IP server untuk konten ini. Coba konten lain atau gunakan koneksi lain.',
-      403,
     );
   }
 
@@ -382,7 +471,7 @@ function mediaErrorFromOutput(output: string, fallback: string): MediaError {
     return new MediaError('Konten tidak dapat dibaca. Platform membatasi akses atau tautan tidak publik.', 422);
   }
 
-  if (text.includes('unsupported url') || text.includes('no video formats found')) {
+  if (text.includes('unsupported url')) {
     return new MediaError('Tautan tidak didukung. Pastikan ini adalah URL video publik.', 400);
   }
 
@@ -614,8 +703,13 @@ function normalizeInspect(raw: RawInfo, sourceUrl: URL, durationSeconds: number)
   };
 }
 
-export async function inspectMedia(url: URL, signal?: AbortSignal): Promise<InspectResultData> {
-  const args = ['--dump-single-json', '--skip-download', ...commonYtdlpArgs(url), url.toString()];
+async function inspectWithYtdlp(url: URL, signal?: AbortSignal): Promise<InspectResultData> {
+  const args = [
+    '--dump-single-json',
+    '--skip-download',
+    ...(await commonYtdlpArgs(url)),
+    url.toString(),
+  ];
   const result = await runYtdlpWithRetry(args, {
     timeoutMs: INSPECT_TIMEOUT_MS,
     fallbackMessage: 'Metadata video tidak dapat diambil. Coba lagi.',
@@ -635,6 +729,55 @@ export async function inspectMedia(url: URL, signal?: AbortSignal): Promise<Insp
 
   const durationSeconds = Math.max(0, Math.round(Number(raw.duration) || 0));
   return normalizeInspect(raw, url, durationSeconds);
+}
+
+export async function inspectMedia(url: URL, signal?: AbortSignal): Promise<InspectResultData> {
+  try {
+    return await inspectWithYtdlp(url, signal);
+  } catch (error) {
+    const mediaError =
+      error instanceof MediaError
+        ? error
+        : new MediaError('Metadata video tidak dapat diambil. Coba lagi.', 502);
+
+    if (signal?.aborted || platformFromUrl(url) !== 'tiktok') {
+      throw mediaError;
+    }
+
+    if (mediaError.detail) {
+      console.error(
+        `[inspect] yt-dlp gagal untuk TikTok: ${mediaError.message}\n${mediaError.detail}`,
+      );
+    } else {
+      console.error(`[inspect] yt-dlp gagal untuk TikTok: ${mediaError.message}`);
+    }
+    console.log('[inspect] Mencoba fallback TikTok (tikwm)...');
+
+    try {
+      const fallback = await inspectTikTokFallback(url, signal);
+      console.log('[inspect] Fallback TikTok berhasil mengambil metadata.');
+      return fallback;
+    } catch (fallbackError) {
+      if (signal?.aborted) throw mediaError;
+
+      if (fallbackError instanceof MediaError) {
+        console.error(
+          `[inspect] Fallback TikTok gagal: ${fallbackError.message}${
+            fallbackError.detail ? `\n${fallbackError.detail}` : ''
+          }`,
+        );
+        // Error fallback yang spesifik (mis. slideshow/privat) lebih informatif
+        // daripada error jaringan yt-dlp yang generik.
+        if (fallbackError.status !== 502 && fallbackError.status !== 504) {
+          throw fallbackError;
+        }
+      } else {
+        console.error('[inspect] Fallback TikTok gagal:', fallbackError);
+      }
+
+      throw mediaError;
+    }
+  }
 }
 
 export function sanitizeFilename(title: string, extension: string): string {
@@ -666,9 +809,9 @@ export interface DownloadOptions {
   signal?: AbortSignal;
 }
 
-export async function downloadToDirectory(options: DownloadOptions): Promise<string> {
+async function downloadWithYtdlp(options: DownloadOptions): Promise<string> {
   const template = path.join(options.directory, 'media.%(ext)s');
-  const args = [...commonYtdlpArgs(options.url), '--no-mtime', '--no-part'];
+  const args = [...(await commonYtdlpArgs(options.url)), '--no-mtime', '--no-part'];
 
   if (options.mode === 'mp3') {
     args.push('-x', '--audio-format', 'mp3', '--audio-quality', '320K');
@@ -744,4 +887,57 @@ export async function downloadToDirectory(options: DownloadOptions): Promise<str
   }
 
   return filePath;
+}
+
+export async function downloadToDirectory(options: DownloadOptions): Promise<string> {
+  try {
+    return await downloadWithYtdlp(options);
+  } catch (error) {
+    const mediaError =
+      error instanceof MediaError
+        ? error
+        : new MediaError('Unduhan gagal diproses. Coba lagi.', 502);
+
+    if (options.signal?.aborted || platformFromUrl(options.url) !== 'tiktok') {
+      throw mediaError;
+    }
+
+    if (mediaError.detail) {
+      console.error(
+        `[download] yt-dlp gagal untuk TikTok: ${mediaError.message}\n${mediaError.detail}`,
+      );
+    } else {
+      console.error(`[download] yt-dlp gagal untuk TikTok: ${mediaError.message}`);
+    }
+    console.log('[download] Mencoba fallback TikTok (tikwm)...');
+
+    try {
+      const filePath = await downloadTikTokFallback({
+        url: options.url,
+        mode: options.mode,
+        forPreview: options.forPreview,
+        directory: options.directory,
+        signal: options.signal,
+      });
+      console.log('[download] Fallback TikTok berhasil mengunduh media.');
+      return filePath;
+    } catch (fallbackError) {
+      if (options.signal?.aborted) throw mediaError;
+
+      if (fallbackError instanceof MediaError) {
+        console.error(
+          `[download] Fallback TikTok gagal: ${fallbackError.message}${
+            fallbackError.detail ? `\n${fallbackError.detail}` : ''
+          }`,
+        );
+        if (fallbackError.status !== 502 && fallbackError.status !== 504) {
+          throw fallbackError;
+        }
+      } else {
+        console.error('[download] Fallback TikTok gagal:', fallbackError);
+      }
+
+      throw mediaError;
+    }
+  }
 }
