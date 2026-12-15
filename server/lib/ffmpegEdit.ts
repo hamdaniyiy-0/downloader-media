@@ -1,6 +1,9 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { readdir, rm, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import type {
   AspectRatioPreset,
   EditOutputFormat,
@@ -10,8 +13,68 @@ import type {
 } from './editValidation.js';
 import { MediaError } from './ytdlp.js';
 
+const execFileAsync = promisify(execFile);
+
 const FFMPEG_TIMEOUT_MS = Number(process.env.MEDIAVAULT_EDIT_TIMEOUT_MS || 360_000);
 const MAX_STDERR_BYTES = 128 * 1024;
+
+export interface MediaProbe {
+  durationSeconds: number;
+  width: number;
+  height: number;
+  fps: number;
+}
+
+function parseFrameRate(raw: string | undefined): number {
+  if (!raw) return 0;
+  const [num, den] = raw.split('/');
+  const n = Number(num);
+  const d = den === undefined ? 1 : Number(den);
+  if (!Number.isFinite(n) || !Number.isFinite(d) || d <= 0 || n <= 0) return 0;
+  return Math.round((n / d) * 100) / 100;
+}
+
+/** Baca durasi, resolusi, dan fps asli langsung dari file input via ffprobe. */
+export async function probeMediaFile(filePath: string, signal?: AbortSignal): Promise<MediaProbe> {
+  try {
+    const { stdout } = await execFileAsync(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        '-select_streams',
+        'v:0',
+        '-show_entries',
+        'stream=width,height,avg_frame_rate,r_frame_rate:format=duration',
+        '-of',
+        'json',
+        filePath,
+      ],
+      { timeout: 15_000, maxBuffer: 1024 * 1024, signal },
+    );
+    const parsed = JSON.parse(stdout) as {
+      streams?: Array<{
+        width?: number;
+        height?: number;
+        avg_frame_rate?: string;
+        r_frame_rate?: string;
+      }>;
+      format?: { duration?: string };
+    };
+    const stream = parsed.streams?.[0];
+    const duration = Number.parseFloat(parsed.format?.duration ?? '0');
+    const fps =
+      parseFrameRate(stream?.avg_frame_rate) || parseFrameRate(stream?.r_frame_rate);
+    return {
+      durationSeconds: Number.isFinite(duration) && duration > 0 ? duration : 0,
+      width: Math.round(Number(stream?.width) || 0),
+      height: Math.round(Number(stream?.height) || 0),
+      fps,
+    };
+  } catch {
+    return { durationSeconds: 0, width: 0, height: 0, fps: 0 };
+  }
+}
 
 const OVERLAY_FONT_SIZE: Record<OverlaySize, number> = {
   sm: 22,
@@ -116,24 +179,27 @@ export function computeCompressionBudget(
 }
 
 /**
- * Batas tinggi otomatis agar video tidak pecah saat bitrate target rendah.
- * WhatsApp HD selalu dibatasi 1080p; target kecil turun ke 720p/480p.
+ * Batas resolusi otomatis berdasarkan bitrate video:
+ * >= 1400 kbps tetap hingga 1080p, 550–1399 kbps maks 720p, < 550 kbps maks 480p.
+ * Tidak berlaku bila user memilih "Pertahankan Resolusi Asli".
  */
-function resolveAutoHeightCap(
+function resolveHeightCap(
   edits: VideoEditOptions,
   budget: CompressionBudget | null,
 ): number | null {
-  if (!edits.autoScale) return null;
+  if (edits.keepOriginalResolution || !edits.autoScale) return null;
 
-  let cap = edits.waHdOptimize ? 1080 : null;
+  let cap: number | null = edits.waHdOptimize ? 1080 : null;
   if (budget) {
-    if (budget.videoKbps < 250) {
-      cap = cap === null ? 480 : Math.min(cap, 480);
-    } else if (budget.videoKbps < 450) {
-      cap = cap === null ? 720 : Math.min(cap, 720);
-    }
+    const bitrateCap = budget.videoKbps >= 1400 ? 1080 : budget.videoKbps >= 550 ? 720 : 480;
+    cap = cap === null ? bitrateCap : Math.min(cap, bitrateCap);
   }
   return cap;
+}
+
+/** Batasi sisi pendek ke `cap` px (landscape: tinggi, portrait: lebar) dengan lanczos. */
+function buildShortSideCapFilter(cap: number): string {
+  return `scale='if(gte(iw,ih),-2,trunc(min(${cap},iw)/2)*2)':'if(gte(iw,ih),trunc(min(${cap},ih)/2)*2,-2)':flags=lanczos`;
 }
 
 function buildAudioFilters(edits: VideoEditOptions, outputDurationSeconds: number): string[] {
@@ -167,11 +233,20 @@ function buildAudioFilters(edits: VideoEditOptions, outputDurationSeconds: numbe
   return filters;
 }
 
+export interface BuildFfmpegOptions {
+  probe?: MediaProbe | null;
+  /** 1 = analisis 2-pass, 2 = encode final 2-pass. */
+  pass?: 1 | 2;
+  passLogFile?: string;
+}
+
 export function buildFfmpegArgs(
   inputPath: string,
   outputPath: string,
   edits: VideoEditOptions,
+  options: BuildFfmpegOptions = {},
 ): string[] {
+  const pass = options.pass;
   const isAnimatedExport = edits.outputFormat === 'gif' || edits.outputFormat === 'webp';
   const rawInputDuration = Math.max(0.1, Number((edits.endSeconds - edits.startSeconds).toFixed(3)));
   // GIF/WebP dibatasi 12 detik agar RAM & CPU server Railway tetap ringan.
@@ -179,8 +254,13 @@ export function buildFfmpegArgs(
   const outputDuration = Math.max(0.1, Number((inputDuration / edits.speed).toFixed(3)));
 
   const budget = isAnimatedExport ? null : computeCompressionBudget(edits, outputDuration);
-  const heightCap = isAnimatedExport ? null : resolveAutoHeightCap(edits, budget);
-  const capFilters: string[] = heightCap ? [`scale=-2:'min(${heightCap},ih)'`] : [];
+  const heightCap = isAnimatedExport ? null : resolveHeightCap(edits, budget);
+  const capFilters: string[] = heightCap ? [buildShortSideCapFilter(heightCap)] : [];
+
+  // Preset medium untuk ketajaman; fast hanya untuk video panjang (> 120 dtk) agar tidak timeout.
+  const x264Preset = budget && outputDuration > 120 ? 'fast' : 'medium';
+  const inputFps = options.probe?.fps ?? 0;
+  const limitFpsTo30 = edits.waHdOptimize && (inputFps <= 0 || inputFps > 30.5);
 
   const args: string[] = [
     '-y',
@@ -265,7 +345,7 @@ export function buildFfmpegArgs(
     if (edits.fitMode === 'fill') {
       const chain = [
         ...preFilters,
-        `scale=${width}:${height}:force_original_aspect_ratio=increase`,
+        `scale=${width}:${height}:force_original_aspect_ratio=increase:flags=lanczos`,
         `crop=${width}:${height}:(iw-${width})*${focusRatio}:(ih-${height})*${focusRatio}`,
         ...postFilters,
         ...capFilters,
@@ -274,7 +354,7 @@ export function buildFfmpegArgs(
     } else if (edits.padStyle === 'black') {
       const chain = [
         ...preFilters,
-        `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
+        `scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=lanczos`,
         `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
         ...postFilters,
         ...capFilters,
@@ -287,16 +367,16 @@ export function buildFfmpegArgs(
       const postChain = postChainFilters.length > 0 ? `,${postChainFilters.join(',')}` : '';
       filterComplex =
         `${preChain}${sourceLabel}split=2[fg][bg];` +
-        `[bg]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},boxblur=20:5[bg_blur];` +
-        `[fg]scale=${width}:${height}:force_original_aspect_ratio=decrease[fg_scaled];` +
+        `[bg]scale=${width}:${height}:force_original_aspect_ratio=increase:flags=lanczos,crop=${width}:${height},boxblur=20:5[bg_blur];` +
+        `[fg]scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=lanczos[fg_scaled];` +
         `[bg_blur][fg_scaled]overlay=(W-w)/2:(H-h)/2${postChain}[vout]`;
     }
   } else {
     const scaleCap: string[] = [];
     if (edits.outputFormat === '1080p') {
-      scaleCap.push("scale=-2:'min(1080,ih)'");
+      scaleCap.push(buildShortSideCapFilter(1080));
     } else if (edits.outputFormat === '720p') {
-      scaleCap.push("scale=-2:'min(720,ih)'");
+      scaleCap.push(buildShortSideCapFilter(720));
     }
     const chain = [...preFilters, ...scaleCap, ...postFilters, ...capFilters, 'scale=trunc(iw/2)*2:trunc(ih/2)*2'];
     filterComplex = `[0:v]${chain.join(',')}[vout]`;
@@ -317,7 +397,7 @@ export function buildFfmpegArgs(
   } else {
     args.push('-filter_complex', filterComplex, '-map', '[vout]');
 
-    if (edits.muted || edits.volumePercent === 0) {
+    if (pass === 1 || edits.muted || edits.volumePercent === 0) {
       args.push('-an');
     } else {
       args.push('-map', '0:a?');
@@ -350,10 +430,21 @@ export function buildFfmpegArgs(
       outputPath,
     );
   } else if (edits.waHdOptimize || budget) {
-    args.push('-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-movflags', '+faststart');
-    if (edits.waHdOptimize) {
-      // Profil & level yang paling diterima WhatsApp; 30fps mencegah re-encode.
-      args.push('-profile:v', 'high', '-level', '4.1', '-r', '30');
+    args.push(
+      '-c:v',
+      'libx264',
+      '-preset',
+      x264Preset,
+      '-profile:v',
+      'high',
+      '-level',
+      '4.1',
+      '-pix_fmt',
+      'yuv420p',
+    );
+    if (limitFpsTo30) {
+      // Batasi maksimal 30fps agar ramah WhatsApp HD.
+      args.push('-r', '30');
     }
     if (budget) {
       args.push(
@@ -364,10 +455,20 @@ export function buildFfmpegArgs(
         '-bufsize',
         `${budget.bufsizeKbps}k`,
       );
+      if (pass && options.passLogFile) {
+        args.push('-pass', String(pass), '-passlogfile', options.passLogFile);
+      }
     } else {
-      args.push('-crf', '21');
+      // Mode WhatsApp HD tanpa target MB: CRF rendah agar setajam mungkin.
+      const crf = outputDuration > 90 ? '19' : '18';
+      args.push('-crf', crf, '-maxrate', '6000k', '-bufsize', '12000k');
     }
-    args.push('-threads', '2', outputPath);
+    args.push('-threads', '2');
+    if (pass === 1) {
+      args.push('-an', '-f', 'null', '-');
+    } else {
+      args.push('-movflags', '+faststart', outputPath);
+    }
   } else {
     args.push(
       '-c:v',
@@ -578,19 +679,41 @@ export async function extractVideoFrame(options: {
   return options.outputPath;
 }
 
-export async function processEditedVideo(options: {
-  inputPath: string;
+export interface ProcessedVideoResult {
   outputPath: string;
-  edits: VideoEditOptions;
+  outputSizeBytes: number;
+  actualBitrateKbps: number;
+  outputResolution: string;
+  outputWidth: number;
+  outputHeight: number;
+  effectiveDurationSec: number;
+}
+
+function formatResolutionLabel(width: number, height: number): string {
+  const shortSide = Math.min(width, height);
+  if (shortSide <= 0) return '-';
+  return `${shortSide}p`;
+}
+
+async function removePassLogs(prefix: string): Promise<void> {
+  const directory = path.dirname(prefix);
+  const base = path.basename(prefix);
+  const entries = await readdir(directory).catch(() => [] as string[]);
+  await Promise.all(
+    entries
+      .filter((name) => name.startsWith(base))
+      .map((name) => rm(path.join(directory, name), { force: true }).catch(() => undefined)),
+  );
+}
+
+async function runFfmpeg(options: {
+  args: string[];
+  expectedDurationUs: number;
   signal?: AbortSignal;
   onProgress?: (percent: number) => void;
-}): Promise<string> {
-  const args = buildFfmpegArgs(options.inputPath, options.outputPath, options.edits);
-  const expectedDurationUs = Math.max(
-    100_000,
-    ((options.edits.endSeconds - options.edits.startSeconds) / options.edits.speed) * 1_000_000,
-  );
-
+  progressBase: number;
+  progressSpan: number;
+}): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     let settled = false;
     let timedOut = false;
@@ -600,7 +723,9 @@ export async function processEditedVideo(options: {
     let lastReportedProgress = -1;
 
     const reportProgress = (pct: number) => {
-      const clamped = Math.max(0, Math.min(99, Math.round(pct)));
+      const scaled =
+        options.progressBase + (Math.max(0, Math.min(100, pct)) / 100) * options.progressSpan;
+      const clamped = Math.max(0, Math.min(99, Math.round(scaled)));
       if (clamped > lastReportedProgress) {
         lastReportedProgress = clamped;
         options.onProgress?.(clamped);
@@ -618,7 +743,7 @@ export async function processEditedVideo(options: {
 
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn('ffmpeg', args, {
+      child = spawn('ffmpeg', options.args, {
         shell: false,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -660,10 +785,10 @@ export async function processEditedVideo(options: {
         if (line.startsWith('out_time_us=')) {
           const us = Number(line.slice('out_time_us='.length).trim());
           if (Number.isFinite(us) && us >= 0) {
-            reportProgress((us / expectedDurationUs) * 100);
+            reportProgress((us / options.expectedDurationUs) * 100);
           }
         } else if (line.startsWith('progress=end')) {
-          options.onProgress?.(100);
+          reportProgress(100);
         }
       }
     });
@@ -686,7 +811,6 @@ export async function processEditedVideo(options: {
         return;
       }
       if (code === 0) {
-        options.onProgress?.(100);
         finish();
         return;
       }
@@ -707,11 +831,109 @@ export async function processEditedVideo(options: {
     }
     options.signal?.addEventListener('abort', onAbort, { once: true });
   });
+}
 
-  const info = await stat(options.outputPath).catch(() => null);
-  if (!info || !info.isFile() || info.size === 0) {
-    throw new MediaError('File hasil edit kosong atau tidak ditemukan.', 502);
+export async function processEditedVideo(options: {
+  inputPath: string;
+  outputPath: string;
+  edits: VideoEditOptions;
+  signal?: AbortSignal;
+  onProgress?: (percent: number) => void;
+}): Promise<ProcessedVideoResult> {
+  // Baca metadata asli langsung dari file input di server (bukan dari client).
+  const probe = await probeMediaFile(options.inputPath, options.signal);
+
+  // Clamp rentang trim ke durasi asli hasil ffprobe.
+  let edits = options.edits;
+  if (probe.durationSeconds > 0) {
+    if (edits.startSeconds >= probe.durationSeconds - 0.05) {
+      throw new MediaError('Waktu mulai melebihi durasi video.', 400);
+    }
+    const clampedEnd = Math.min(edits.endSeconds, probe.durationSeconds);
+    if (clampedEnd > edits.startSeconds) {
+      edits = { ...edits, endSeconds: Number(clampedEnd.toFixed(3)) };
+    }
   }
 
-  return options.outputPath;
+  const rawSpan = Math.max(0.1, edits.endSeconds - edits.startSeconds);
+  const isAnimatedExport = edits.outputFormat === 'gif' || edits.outputFormat === 'webp';
+  const effectiveInputSpan = isAnimatedExport ? Math.min(rawSpan, 12) : rawSpan;
+  const effectiveDurationSec = Math.max(0.1, Number((effectiveInputSpan / edits.speed).toFixed(3)));
+  const expectedDurationUs = Math.max(100_000, effectiveDurationSec * 1_000_000);
+
+  const isVideoOutput = edits.outputFormat !== 'mp3' && !isAnimatedExport;
+  const budget = isVideoOutput ? computeCompressionBudget(edits, effectiveDurationSec) : null;
+  const passLogPrefix = path.join(
+    path.dirname(options.outputPath),
+    `ffmpeg2pass-${crypto.randomUUID()}`,
+  );
+
+  try {
+    if (budget) {
+      // 2-pass: pass 1 analisis, pass 2 encode final dengan bitrate presisi.
+      const pass1Args = buildFfmpegArgs(options.inputPath, options.outputPath, edits, {
+        probe,
+        pass: 1,
+        passLogFile: passLogPrefix,
+      });
+      await runFfmpeg({
+        args: pass1Args,
+        expectedDurationUs,
+        signal: options.signal,
+        onProgress: options.onProgress,
+        progressBase: 0,
+        progressSpan: 50,
+      });
+
+      const pass2Args = buildFfmpegArgs(options.inputPath, options.outputPath, edits, {
+        probe,
+        pass: 2,
+        passLogFile: passLogPrefix,
+      });
+      await runFfmpeg({
+        args: pass2Args,
+        expectedDurationUs,
+        signal: options.signal,
+        onProgress: options.onProgress,
+        progressBase: 50,
+        progressSpan: 50,
+      });
+    } else {
+      const args = buildFfmpegArgs(options.inputPath, options.outputPath, edits, { probe });
+      await runFfmpeg({
+        args,
+        expectedDurationUs,
+        signal: options.signal,
+        onProgress: options.onProgress,
+        progressBase: 0,
+        progressSpan: 100,
+      });
+    }
+    options.onProgress?.(100);
+
+    const info = await stat(options.outputPath).catch(() => null);
+    if (!info || !info.isFile() || info.size === 0) {
+      throw new MediaError('File hasil edit kosong atau tidak ditemukan.', 502);
+    }
+
+    const outputProbe = await probeMediaFile(options.outputPath);
+    const outputDurationSec =
+      outputProbe.durationSeconds > 0 ? outputProbe.durationSeconds : effectiveDurationSec;
+    const actualBitrateKbps = Math.max(
+      1,
+      Math.round((info.size * 8) / Math.max(0.1, outputDurationSec) / 1000),
+    );
+
+    return {
+      outputPath: options.outputPath,
+      outputSizeBytes: info.size,
+      actualBitrateKbps,
+      outputResolution: formatResolutionLabel(outputProbe.width, outputProbe.height),
+      outputWidth: outputProbe.width,
+      outputHeight: outputProbe.height,
+      effectiveDurationSec,
+    };
+  } finally {
+    await removePassLogs(passLogPrefix);
+  }
 }

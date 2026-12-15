@@ -88,7 +88,7 @@ const corsMiddleware = (req: Request, res: Response, next: NextFunction) => {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, Accept, Authorization');
   res.setHeader(
     'Access-Control-Expose-Headers',
-    'Content-Disposition, Content-Length, Content-Range, Accept-Ranges',
+    'Content-Disposition, Content-Length, Content-Range, Accept-Ranges, X-Output-Bitrate-Kbps, X-Output-Resolution, X-Output-Size-Bytes',
   );
   res.setHeader('Access-Control-Max-Age', '86400');
 

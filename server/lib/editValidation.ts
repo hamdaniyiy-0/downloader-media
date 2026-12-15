@@ -40,6 +40,8 @@ export interface VideoEditOptions {
   waHdOptimize: boolean;
   /** Turunkan resolusi otomatis bila bitrate target terlalu rendah. */
   autoScale: boolean;
+  /** Jangan downscale sama sekali (pertahankan resolusi asli). */
+  keepOriginalResolution: boolean;
 }
 
 export interface ValidatedEditRequest {
@@ -257,6 +259,12 @@ export function validateEditRequestBody(
     return { ok: false, error: 'Pengaturan auto-scale tidak valid.' };
   }
 
+  const keepOriginalResolution =
+    raw.keepOriginalResolution === undefined ? false : raw.keepOriginalResolution;
+  if (typeof keepOriginalResolution !== 'boolean') {
+    return { ok: false, error: 'Pengaturan resolusi asli tidak valid.' };
+  }
+
   return {
     ok: true,
     data: {
@@ -289,6 +297,7 @@ export function validateEditRequestBody(
         targetSizeMb,
         waHdOptimize,
         autoScale,
+        keepOriginalResolution,
       },
     },
   };

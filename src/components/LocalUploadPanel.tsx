@@ -14,6 +14,7 @@ import {
 } from '../lib/local';
 import type { DownloadUiState, MediaInspectResult, VideoEditOptions } from '../lib/types';
 import { formatBytes } from '../lib/format';
+import { CompressSettings } from './CompressSettings';
 import { ShareResultCard } from './ShareResultCard';
 import { VideoEditorPanel } from './VideoEditorPanel';
 
@@ -34,15 +35,6 @@ const IMAGE_SIZE_PRESETS = [
   { bytes: 5 * 1024 * 1024, label: '5 MB' },
 ];
 
-const VIDEO_SIZE_PRESETS: Array<{ value: number | null; label: string }> = [
-  { value: null, label: 'Asli' },
-  { value: 10, label: '10 MB' },
-  { value: 15, label: '15 MB' },
-  { value: 25, label: '25 MB' },
-  { value: 50, label: '50 MB' },
-  { value: 100, label: '100 MB' },
-];
-
 interface ImageResult {
   url: string;
   file: File;
@@ -55,6 +47,8 @@ interface VideoResult {
   url: string;
   file: File;
   size: number;
+  actualBitrateKbps?: number;
+  outputResolution?: string;
 }
 
 export function LocalUploadPanel() {
@@ -76,8 +70,7 @@ export function LocalUploadPanel() {
   );
   const [videoWa, setVideoWa] = useState(true);
   const [videoTargetMb, setVideoTargetMb] = useState<number | null>(null);
-  const [videoTargetInput, setVideoTargetInput] = useState('');
-  const [videoAutoScale, setVideoAutoScale] = useState(true);
+  const [videoKeepOriginal, setVideoKeepOriginal] = useState(false);
   const [videoBusy, setVideoBusy] = useState(false);
   const [videoProgress, setVideoProgress] = useState(0);
   const [videoStage, setVideoStage] = useState<string | null>(null);
@@ -226,19 +219,15 @@ export function LocalUploadPanel() {
     }
   };
 
-  const buildVideoEdits = (overrides?: {
-    targetSizeMb?: number | null;
-    waHdOptimize?: boolean;
-    autoScale?: boolean;
-  }): VideoEditOptions => {
+  const buildVideoEdits = (): VideoEditOptions => {
     const duration = videoMeta && videoMeta.duration > 0 ? Math.ceil(videoMeta.duration) : 86_400;
     const pseudo = {
       durationSeconds: duration,
     } as MediaInspectResult;
     return createCompressEdits(pseudo, undefined, {
-      targetSizeMb: overrides?.targetSizeMb ?? videoTargetMb,
-      waHdOptimize: overrides?.waHdOptimize ?? videoWa,
-      autoScale: overrides?.autoScale ?? videoAutoScale,
+      targetSizeMb: videoTargetMb,
+      waHdOptimize: videoWa,
+      keepOriginalResolution: videoKeepOriginal,
     });
   };
 
@@ -271,6 +260,8 @@ export function LocalUploadPanel() {
         url: URL.createObjectURL(result.blob),
         file: outFile,
         size: result.blob.size,
+        actualBitrateKbps: result.meta?.actualBitrateKbps,
+        outputResolution: result.meta?.outputResolution,
       });
       setVideoStage(null);
     } catch (processError) {
@@ -336,6 +327,8 @@ export function LocalUploadPanel() {
         url: URL.createObjectURL(result.blob),
         file: outFile,
         size: result.blob.size,
+        actualBitrateKbps: result.meta?.actualBitrateKbps,
+        outputResolution: result.meta?.outputResolution,
       });
       deleteLocalSession(editorSession.id);
       editorSessionRef.current = null;
@@ -594,6 +587,7 @@ export function LocalUploadPanel() {
                 downloadUrl={imageResult.url}
                 title={file.name}
                 filename={imageResult.file.name}
+                originalSizeBytes={file.size}
               />
             </div>
           ) : null}
@@ -619,82 +613,29 @@ export function LocalUploadPanel() {
               </p>
             )}
 
-            <div className="rounded-md border border-[var(--border)] bg-[var(--background)] p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-[var(--text-primary)]">
-                  Kompres &amp; Optimasi WhatsApp
-                </p>
-                <span className="mono text-[11px] text-[var(--text-secondary)]">
-                  {videoMeta ? `${Math.round(videoMeta.duration)} dtk` : '—'}
-                </span>
-              </div>
-
-              <label className="mt-2 flex cursor-pointer items-start gap-2 text-xs text-[var(--text-secondary)]">
-                <input
-                  type="checkbox"
-                  checked={videoWa}
-                  onChange={(event) => setVideoWa(event.target.checked)}
-                  className="mt-0.5 h-3.5 w-3.5 accent-[var(--accent)]"
-                />
-                <span>
-                  <span className="font-medium text-[var(--text-primary)]">
-                    WhatsApp HD Optimal (Anti-Burik)
-                  </span>{' '}
-                  — MP4 H.264 High, AAC 160k, 30fps, maks 1080p.
-                </span>
-              </label>
-
-              <div className="mt-2">
-                <span className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
-                  Target Ukuran File (Bebas MB)
-                </span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {VIDEO_SIZE_PRESETS.map((preset) => (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() => {
-                        setVideoTargetMb(preset.value);
-                        setVideoTargetInput(preset.value === null ? '' : String(preset.value));
-                      }}
-                      className={`h-7 rounded-md border px-2 text-[11px] font-medium ${
-                        videoTargetMb === preset.value
-                          ? 'border-[var(--accent)] text-[var(--accent)]'
-                          : 'border-[var(--border)] text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                  <input
-                    type="number"
-                    min={1}
-                    step={1}
-                    value={videoTargetInput}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setVideoTargetInput(value);
-                      const parsed = Number(value.replace(',', '.'));
-                      setVideoTargetMb(
-                        Number.isFinite(parsed) && parsed >= 1 ? Math.round(parsed * 10) / 10 : null,
-                      );
-                    }}
-                    placeholder="Custom MB"
-                    className="h-7 w-24 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 text-right text-[11px] text-[var(--text-primary)] tabular-nums"
-                  />
-                </div>
-              </div>
-
-              <label className="mt-2 flex cursor-pointer items-center gap-2 text-[11px] text-[var(--text-secondary)]">
-                <input
-                  type="checkbox"
-                  checked={videoAutoScale}
-                  onChange={(event) => setVideoAutoScale(event.target.checked)}
-                  className="h-3.5 w-3.5 accent-[var(--accent)]"
-                />
-                Turunkan resolusi otomatis bila bitrate target terlalu rendah
-              </label>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[var(--text-primary)]">
+                Kompres &amp; Optimasi WhatsApp
+              </span>
+              <span className="mono text-[11px] text-[var(--text-secondary)]">
+                {videoMeta ? `${Math.round(videoMeta.duration)} dtk` : '—'}
+              </span>
             </div>
+            <CompressSettings
+              idPrefix="local-video"
+              targetSizeMb={videoTargetMb}
+              waHdOptimize={videoWa}
+              keepOriginalResolution={videoKeepOriginal}
+              durationSeconds={videoMeta?.duration ?? 0}
+              disabled={videoBusy}
+              onChange={(patch) => {
+                if (patch.targetSizeMb !== undefined) setVideoTargetMb(patch.targetSizeMb);
+                if (patch.waHdOptimize !== undefined) setVideoWa(patch.waHdOptimize);
+                if (patch.keepOriginalResolution !== undefined) {
+                  setVideoKeepOriginal(patch.keepOriginalResolution);
+                }
+              }}
+            />
 
             {videoStage ? (
               <div className="space-y-1">
@@ -734,6 +675,9 @@ export function LocalUploadPanel() {
               downloadUrl={videoResult.url}
               title={videoResult.file.name}
               filename={videoResult.file.name}
+              originalSizeBytes={file?.size}
+              outputResolution={videoResult.outputResolution}
+              outputBitrateKbps={videoResult.actualBitrateKbps}
             />
           ) : null}
 

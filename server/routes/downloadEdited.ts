@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Router } from 'express';
 import { validateEditRequestBody, type VideoEditOptions } from '../lib/editValidation.js';
-import { processEditedVideo } from '../lib/ffmpegEdit.js';
+import { processEditedVideo, type ProcessedVideoResult } from '../lib/ffmpegEdit.js';
 import { UrlValidationError, validateUrl } from '../lib/validateUrl.js';
 import {
   createDownloadDirectory,
@@ -22,6 +22,12 @@ const JOB_TTL_MS = 10 * 60 * 1000;
 
 type JobStage = 'preparing' | 'processing' | 'ready' | 'failed' | 'cancelled';
 
+interface OutputMeta {
+  actualBitrateKbps: number;
+  outputResolution: string;
+  outputSizeBytes: number;
+}
+
 interface EditJob {
   id: string;
   stage: JobStage;
@@ -33,6 +39,7 @@ interface EditJob {
   outputPath?: string;
   filename?: string;
   contentType: string;
+  outputMeta?: OutputMeta;
   controller: AbortController;
   emitter: EventEmitter;
   cleanupTimer?: NodeJS.Timeout;
@@ -74,8 +81,16 @@ function emitJobState(job: EditJob): void {
     stage: job.stage,
     progress: job.progress,
     ...(job.stage === 'ready' && job.filename ? { filename: job.filename } : {}),
+    ...(job.stage === 'ready' && job.outputMeta ? job.outputMeta : {}),
     ...(job.error ? { error: job.error } : {}),
   });
+}
+
+function setOutputMetaHeaders(res: import('express').Response, meta?: OutputMeta): void {
+  if (!meta) return;
+  res.setHeader('X-Output-Bitrate-Kbps', String(meta.actualBitrateKbps));
+  res.setHeader('X-Output-Resolution', meta.outputResolution);
+  res.setHeader('X-Output-Size-Bytes', String(meta.outputSizeBytes));
 }
 
 function outputFileExtension(outputFormat: VideoEditOptions['outputFormat']): string {
@@ -98,7 +113,13 @@ async function runEditPipeline(options: {
   edits: VideoEditOptions;
   signal: AbortSignal;
   onStage?: (stage: 'preparing' | 'processing', progress: number) => void;
-}): Promise<{ directory: string; outputPath: string; filename: string; contentType: string }> {
+}): Promise<{
+  directory: string;
+  outputPath: string;
+  filename: string;
+  contentType: string;
+  outputMeta: OutputMeta;
+}> {
   const info = await inspectMedia(options.sourceUrl, options.signal);
   if (info.durationSeconds > 0 && options.edits.startSeconds >= info.durationSeconds) {
     throw new MediaError('Waktu mulai melebihi durasi video.', 400);
@@ -134,7 +155,7 @@ async function runEditPipeline(options: {
     options.onStage?.('processing', 0);
     const ext = outputFileExtension(clampedEdits.outputFormat);
     const outputPath = path.join(directory, `edited${ext}`);
-    await processEditedVideo({
+    const processed: ProcessedVideoResult = await processEditedVideo({
       inputPath,
       outputPath,
       edits: clampedEdits,
@@ -146,7 +167,12 @@ async function runEditPipeline(options: {
 
     const filename = sanitizeFilename(`${info.title} (edited)`, ext);
     const contentType = outputContentType(clampedEdits.outputFormat);
-    return { directory, outputPath, filename, contentType };
+    const outputMeta: OutputMeta = {
+      actualBitrateKbps: processed.actualBitrateKbps,
+      outputResolution: processed.outputResolution,
+      outputSizeBytes: processed.outputSizeBytes,
+    };
+    return { directory, outputPath, filename, contentType, outputMeta };
   } catch (error) {
     await removeDownloadDirectory(directory);
     throw error;
@@ -208,6 +234,7 @@ router.post('/jobs', (req, res) => {
       job.outputPath = result.outputPath;
       job.filename = result.filename;
       job.contentType = result.contentType;
+      job.outputMeta = result.outputMeta;
       job.stage = 'ready';
       job.progress = 100;
       emitJobState(job);
@@ -256,6 +283,9 @@ router.get('/jobs/:jobId/events', (req, res) => {
     progress: number;
     filename?: string;
     error?: string;
+    actualBitrateKbps?: number;
+    outputResolution?: string;
+    outputSizeBytes?: number;
   }) => {
     if (res.writableEnded) return;
     res.write(`event: progress\ndata: ${JSON.stringify(payload)}\n\n`);
@@ -268,6 +298,7 @@ router.get('/jobs/:jobId/events', (req, res) => {
     stage: job.stage,
     progress: job.progress,
     ...(job.stage === 'ready' && job.filename ? { filename: job.filename } : {}),
+    ...(job.stage === 'ready' && job.outputMeta ? job.outputMeta : {}),
     ...(job.error ? { error: job.error } : {}),
   });
 
@@ -280,6 +311,9 @@ router.get('/jobs/:jobId/events', (req, res) => {
     progress: number;
     filename?: string;
     error?: string;
+    actualBitrateKbps?: number;
+    outputResolution?: string;
+    outputSizeBytes?: number;
   }) => {
     sendState(payload);
   };
@@ -305,6 +339,7 @@ router.get('/jobs/:jobId/file', async (req, res) => {
     res.setHeader('Content-Length', fileInfo.size);
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    setOutputMetaHeaders(res, job.outputMeta);
 
     await pipeline(createReadStream(job.outputPath), res);
   } catch (error) {
@@ -378,6 +413,7 @@ router.post('/', async (req, res) => {
     res.setHeader('Content-Length', fileInfo.size);
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    setOutputMetaHeaders(res, result.outputMeta);
 
     await pipeline(createReadStream(result.outputPath), res);
   } catch (error) {

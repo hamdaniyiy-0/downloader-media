@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { formatKbps } from '../lib/compress';
 import { formatBytes } from '../lib/format';
 
 interface ShareResultCardProps {
@@ -6,9 +7,23 @@ interface ShareResultCardProps {
   downloadUrl: string;
   title: string;
   filename?: string;
+  /** Ukuran file sumber sebelum dikompres, bila diketahui. */
+  originalSizeBytes?: number;
+  /** Label resolusi hasil dari server, mis. "1080p". */
+  outputResolution?: string;
+  /** Bitrate aktual hasil encode (kbps) dari server. */
+  outputBitrateKbps?: number;
 }
 
-export function ShareResultCard({ file, downloadUrl, title, filename }: ShareResultCardProps) {
+export function ShareResultCard({
+  file,
+  downloadUrl,
+  title,
+  filename,
+  originalSizeBytes,
+  outputResolution,
+  outputBitrateKbps,
+}: ShareResultCardProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
 
@@ -76,6 +91,28 @@ export function ShareResultCard({ file, downloadUrl, title, filename }: ShareRes
           {formatBytes(file.size)}
         </p>
       </div>
+
+      {originalSizeBytes && originalSizeBytes > 0 ? (
+        <p className="mono mt-1.5 text-[11px] leading-4 text-[var(--text-secondary)]">
+          Ukuran Asli {formatBytes(originalSizeBytes)} → Ukuran Hasil {formatBytes(file.size)}
+          {originalSizeBytes > file.size
+            ? ` · hemat ${Math.round((1 - file.size / originalSizeBytes) * 100)}%`
+            : ''}
+        </p>
+      ) : null}
+      {(outputResolution && outputResolution !== '-') || outputBitrateKbps ? (
+        <p className="mono mt-0.5 text-[11px] leading-4 text-[var(--text-secondary)]">
+          Resolusi &amp; Bitrate akhir:{' '}
+          <span className="font-semibold text-[var(--text-primary)]">
+            {[
+              outputResolution && outputResolution !== '-' ? outputResolution : null,
+              outputBitrateKbps ? formatKbps(outputBitrateKbps) : null,
+            ]
+              .filter(Boolean)
+              .join(' • ')}
+          </span>
+        </p>
+      ) : null}
 
       <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
         <button

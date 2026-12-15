@@ -1,26 +1,41 @@
 import type { MediaInspectResult, VideoEditOptions } from './types';
 
+export type QualityLevel = 'sharp' | 'good' | 'medium' | 'low';
+
 export interface CompressionEstimate {
   totalKbps: number;
   audioKbps: number;
   videoKbps: number;
-  level: 'sharp' | 'good' | 'low';
-  /** Pesan peringatan bila target terlalu kecil untuk durasi video. */
+  level: QualityLevel;
+  /** Pesan peringatan bila bitrate video di bawah 600 kbps. */
   warning: string | null;
+  /** Saran target MB agar bitrate video >= 1500 kbps. */
+  suggestedMb: number | null;
+  /** Batas resolusi otomatis (sisi pendek); null = resolusi asli dipertahankan. */
+  resolutionCap: 1080 | 720 | 480 | null;
 }
 
+export const QUALITY_LABELS: Record<QualityLevel, string> = {
+  sharp: 'Sangat Tajam (HD)',
+  good: 'Bagus (Jernih)',
+  medium: 'Sedang (Mulai Terkompres)',
+  low: 'Kritis (Risiko Burik)',
+};
+
 /**
- * Estimasi kasar bitrate dari target ukuran. Rumus disamakan dengan backend
- * (margin container 7%) agar angka di UI tidak menyesatkan.
+ * Estimasi bitrate dari target ukuran. Rumus disamakan dengan backend
+ * (margin container 7%, durasi efektif setelah trim/speed) agar angka di UI
+ * tidak menyesatkan. Mengembalikan null bila target kosong atau durasi belum diketahui.
  */
 export function estimateCompression(
   durationSeconds: number,
   targetSizeMb: number | null,
-  options: { muted?: boolean; waHdOptimize?: boolean } = {},
+  options: { muted?: boolean; waHdOptimize?: boolean; keepOriginalResolution?: boolean } = {},
 ): CompressionEstimate | null {
   if (!targetSizeMb || targetSizeMb <= 0) return null;
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return null;
 
-  const duration = Math.max(1, durationSeconds);
+  const duration = Math.max(0.1, durationSeconds);
   const targetBytes = targetSizeMb * 1024 * 1024 * 0.93;
   const totalKbps = Math.floor((targetBytes * 8) / duration / 1000);
 
@@ -33,18 +48,43 @@ export function estimateCompression(
   }
 
   const videoKbps = Math.max(120, totalKbps - audioKbps);
-  const level: CompressionEstimate['level'] =
-    videoKbps >= 1800 ? 'sharp' : videoKbps >= 900 ? 'good' : 'low';
+  const level: QualityLevel =
+    videoKbps >= 2500
+      ? 'sharp'
+      : videoKbps >= 1200
+        ? 'good'
+        : videoKbps >= 600
+          ? 'medium'
+          : 'low';
 
   let warning: string | null = null;
-  if (videoKbps < 450) {
-    warning =
-      'Target terlalu kecil untuk durasi ini. Resolusi otomatis diturunkan (720p/480p) agar tidak pecah.';
-  } else if (totalKbps < 200) {
-    warning = 'Target sangat kecil; kualitas video akan rendah.';
+  let suggestedMb: number | null = null;
+  if (videoKbps < 600) {
+    // Target agar videoKbps >= 1500 (audio di atas 1000 kbps total = 160 kbps atau mute).
+    const targetAudioKbps = options.muted ? 0 : 160;
+    const neededTotalKbps = 1500 + targetAudioKbps;
+    const rawMb = (neededTotalKbps * 1000 * duration) / (8 * 0.93 * 1024 * 1024);
+    suggestedMb = Math.max(Math.ceil(rawMb * 10) / 10, Math.ceil((targetSizeMb + 0.1) * 10) / 10);
+    warning = `Bitrate terlalu rendah untuk durasi ini, video berisiko burik! Naikkan target MB minimal ke ${suggestedMb} MB atau potong durasinya.`;
   }
 
-  return { totalKbps, audioKbps, videoKbps, level, warning };
+  const resolutionCap: CompressionEstimate['resolutionCap'] = options.keepOriginalResolution
+    ? null
+    : videoKbps >= 1400
+      ? 1080
+      : videoKbps >= 550
+        ? 720
+        : 480;
+
+  return {
+    totalKbps,
+    audioKbps,
+    videoKbps,
+    level,
+    warning,
+    suggestedMb,
+    resolutionCap,
+  };
 }
 
 export function formatKbps(kbps: number): string {
@@ -53,12 +93,12 @@ export function formatKbps(kbps: number): string {
 }
 
 /**
- * Bangun opsi edit default untuk kompres cepat dari kartu hasil.
+ * Bangun opsi edit default untuk kompres cepat dari kartu hasil / upload lokal.
  */
 export function createCompressEdits(
   result: MediaInspectResult,
   _formatId: string | undefined,
-  overrides: Pick<VideoEditOptions, 'targetSizeMb' | 'waHdOptimize' | 'autoScale'>,
+  overrides: Pick<VideoEditOptions, 'targetSizeMb' | 'waHdOptimize' | 'keepOriginalResolution'>,
 ): VideoEditOptions {
   const duration = Math.max(1, Math.round(result.durationSeconds || 60));
   return {
@@ -87,7 +127,8 @@ export function createCompressEdits(
     outputFormat: overrides.waHdOptimize ? '1080p' : 'original',
     targetSizeMb: overrides.targetSizeMb,
     waHdOptimize: overrides.waHdOptimize,
-    autoScale: overrides.autoScale,
+    autoScale: !overrides.keepOriginalResolution,
+    keepOriginalResolution: overrides.keepOriginalResolution,
   };
 }
 

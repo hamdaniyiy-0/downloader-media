@@ -100,6 +100,12 @@ export interface DownloadUiState {
   shareFile?: File;
   /** Ukuran byte file hasil, untuk label kartu selesai. */
   fileSizeBytes?: number;
+  /** Bitrate aktual hasil encode (kbps), dari header respons server. */
+  outputBitrateKbps?: number;
+  /** Label resolusi hasil, mis. "1080p". */
+  outputResolution?: string;
+  /** Ukuran file sumber sebelum dikompres (bila diketahui). */
+  originalSizeBytes?: number;
 }
 
 export type AspectRatioPreset = 'original' | '9:16' | '1:1' | '16:9';
@@ -141,4 +147,5 @@ export interface VideoEditOptions {
   targetSizeMb: number | null;
   waHdOptimize: boolean;
   autoScale: boolean;
+  keepOriginalResolution: boolean;
 }

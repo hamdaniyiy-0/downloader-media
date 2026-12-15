@@ -166,11 +166,18 @@ function parseEdits(raw: unknown, durationSeconds: number): VideoEditOptions {
   };
 }
 
+interface OutputMeta {
+  actualBitrateKbps: number;
+  outputResolution: string;
+  outputSizeBytes: number;
+}
+
 async function streamResult(
   res: Response,
   outputPath: string,
   filename: string,
   contentType: string,
+  meta: OutputMeta,
 ): Promise<void> {
   const info = await stat(outputPath);
   if (!info.isFile() || info.size === 0) {
@@ -182,6 +189,9 @@ async function streamResult(
   res.setHeader('Content-Length', info.size);
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Output-Bitrate-Kbps', String(meta.actualBitrateKbps));
+  res.setHeader('X-Output-Resolution', meta.outputResolution);
+  res.setHeader('X-Output-Size-Bytes', String(meta.outputSizeBytes));
   await pipeline(createReadStream(outputPath), res);
 }
 
@@ -196,10 +206,15 @@ async function runLocalProcess(options: {
   originalName: string;
   edits: VideoEditOptions;
   signal: AbortSignal;
-}): Promise<{ outputPath: string; filename: string; contentType: string }> {
+}): Promise<{
+  outputPath: string;
+  filename: string;
+  contentType: string;
+  outputMeta: OutputMeta;
+}> {
   const { ext, type } = resultContentType(options.edits);
   const outputPath = path.join(options.directory, `local-result-${crypto.randomUUID()}${ext}`);
-  await processEditedVideo({
+  const processed = await processEditedVideo({
     inputPath: options.inputPath,
     outputPath,
     edits: options.edits,
@@ -207,7 +222,16 @@ async function runLocalProcess(options: {
   });
   const base = path.basename(options.originalName, path.extname(options.originalName));
   const filename = sanitizeFilename(`${base} (mediavault)`, ext);
-  return { outputPath, filename, contentType: type };
+  return {
+    outputPath,
+    filename,
+    contentType: type,
+    outputMeta: {
+      actualBitrateKbps: processed.actualBitrateKbps,
+      outputResolution: processed.outputResolution,
+      outputSizeBytes: processed.outputSizeBytes,
+    },
+  };
 }
 
 // Satu kali upload + proses (kompres cepat dari panel upload lokal).
@@ -235,7 +259,7 @@ router.post('/process-video', handleUpload, async (req, res) => {
       signal: controller.signal,
     });
     outputPath = result.outputPath;
-    await streamResult(res, result.outputPath, result.filename, result.contentType);
+    await streamResult(res, result.outputPath, result.filename, result.contentType, result.outputMeta);
   } catch (error) {
     if (controller.signal.aborted) return;
     const mediaError =
@@ -375,7 +399,7 @@ router.post('/:id/process', async (req, res) => {
       signal: controller.signal,
     });
     outputPath = result.outputPath;
-    await streamResult(res, result.outputPath, result.filename, result.contentType);
+    await streamResult(res, result.outputPath, result.filename, result.contentType, result.outputMeta);
   } catch (error) {
     if (controller.signal.aborted) return;
     const mediaError =

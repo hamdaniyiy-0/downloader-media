@@ -49,7 +49,7 @@ export function ResultCard({
   const [previewFailed, setPreviewFailed] = useState(false);
   const [quickTargetMb, setQuickTargetMb] = useState<number | null>(null);
   const [quickWaHd, setQuickWaHd] = useState(false);
-  const [quickAutoScale, setQuickAutoScale] = useState(true);
+  const [quickKeepOriginal, setQuickKeepOriginal] = useState(false);
 
   useEffect(() => {
     setPreviewFailed(false);
@@ -229,13 +229,15 @@ export function ResultCard({
               idPrefix="quick"
               targetSizeMb={quickTargetMb}
               waHdOptimize={quickWaHd}
-              autoScale={quickAutoScale}
+              keepOriginalResolution={quickKeepOriginal}
               durationSeconds={result.durationSeconds}
               disabled={isDownloading}
               onChange={(patch) => {
                 if (patch.targetSizeMb !== undefined) setQuickTargetMb(patch.targetSizeMb);
                 if (patch.waHdOptimize !== undefined) setQuickWaHd(patch.waHdOptimize);
-                if (patch.autoScale !== undefined) setQuickAutoScale(patch.autoScale);
+                if (patch.keepOriginalResolution !== undefined) {
+                  setQuickKeepOriginal(patch.keepOriginalResolution);
+                }
               }}
             />
             <button
@@ -248,7 +250,7 @@ export function ResultCard({
                     {
                       targetSizeMb: quickTargetMb,
                       waHdOptimize: quickWaHd,
-                      autoScale: quickAutoScale,
+                      keepOriginalResolution: quickKeepOriginal,
                     },
                   ),
                 )
@@ -293,6 +295,12 @@ export function ResultCard({
                   downloadUrl={downloadState.downloadUrl}
                   title={result.title}
                   filename={downloadState.filename}
+                  originalSizeBytes={
+                    downloadState.originalSizeBytes ??
+                    (selectedFormat.approxSizeBytes > 0 ? selectedFormat.approxSizeBytes : undefined)
+                  }
+                  outputResolution={downloadState.outputResolution}
+                  outputBitrateKbps={downloadState.outputBitrateKbps}
                 />
               ) : null
             ) : downloadState.status === 'done' ? (

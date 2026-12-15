@@ -102,6 +102,7 @@ function createDefaultEdits(durationSeconds: number): VideoEditOptions {
     targetSizeMb: null,
     waHdOptimize: false,
     autoScale: true,
+    keepOriginalResolution: false,
   };
 }
 
@@ -1268,11 +1269,20 @@ export function VideoEditorPanel({
               idPrefix="editor"
               targetSizeMb={edits.targetSizeMb}
               waHdOptimize={edits.waHdOptimize}
-              autoScale={edits.autoScale}
+              keepOriginalResolution={edits.keepOriginalResolution}
               durationSeconds={estimatedOutputDuration}
               muted={edits.muted || edits.volumePercent === 0}
               disabled={isBusy}
-              onChange={(patch) => setEdits((prev) => ({ ...prev, ...patch }))}
+              onChange={(patch) =>
+                setEdits((prev) => ({
+                  ...prev,
+                  ...patch,
+                  autoScale:
+                    patch.keepOriginalResolution !== undefined
+                      ? !patch.keepOriginalResolution
+                      : prev.autoScale,
+                }))
+              }
               onUseStatusRatio={() =>
                 setEdits((prev) => ({ ...prev, aspectRatio: '9:16', fitMode: 'fill' }))
               }

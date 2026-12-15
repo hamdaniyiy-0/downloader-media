@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { estimateCompression, formatKbps } from '../lib/compress';
+import { estimateCompression, formatKbps, QUALITY_LABELS } from '../lib/compress';
 
 interface CompressSettingsProps {
   targetSizeMb: number | null;
   waHdOptimize: boolean;
-  autoScale: boolean;
+  keepOriginalResolution: boolean;
   durationSeconds: number;
   muted?: boolean;
   disabled?: boolean;
@@ -12,7 +12,7 @@ interface CompressSettingsProps {
   onChange: (patch: {
     targetSizeMb?: number | null;
     waHdOptimize?: boolean;
-    autoScale?: boolean;
+    keepOriginalResolution?: boolean;
   }) => void;
   onUseStatusRatio?: () => void;
 }
@@ -26,16 +26,17 @@ const SIZE_PRESETS: Array<{ value: number | null; label: string }> = [
   { value: 100, label: '100 MB' },
 ];
 
-const LEVEL_LABEL = {
-  sharp: { text: 'Sangat Tajam', className: 'text-[var(--success)]' },
-  good: { text: 'Bagus', className: 'text-[var(--text-primary)]' },
-  low: { text: 'Kualitas rendah', className: 'text-[var(--warning)]' },
-} as const;
+const LEVEL_CLASS: Record<keyof typeof QUALITY_LABELS, string> = {
+  sharp: 'text-[var(--success)]',
+  good: 'text-[var(--text-primary)]',
+  medium: 'text-[var(--warning)]',
+  low: 'text-[var(--danger)]',
+};
 
 export function CompressSettings({
   targetSizeMb,
   waHdOptimize,
-  autoScale,
+  keepOriginalResolution,
   durationSeconds,
   muted = false,
   disabled = false,
@@ -52,8 +53,13 @@ export function CompressSettings({
   }, [targetSizeMb]);
 
   const estimate = useMemo(
-    () => estimateCompression(durationSeconds, targetSizeMb, { muted, waHdOptimize }),
-    [durationSeconds, targetSizeMb, muted, waHdOptimize],
+    () =>
+      estimateCompression(durationSeconds, targetSizeMb, {
+        muted,
+        waHdOptimize,
+        keepOriginalResolution,
+      }),
+    [durationSeconds, targetSizeMb, muted, waHdOptimize, keepOriginalResolution],
   );
 
   const handleCustomChange = (value: string) => {
@@ -98,7 +104,8 @@ export function CompressSettings({
           <span className="font-medium text-[var(--text-primary)]">
             WhatsApp HD Optimal (Anti-Burik)
           </span>{' '}
-          — MP4 H.264 High, yuv420p, AAC 160k, maksimal 30fps.
+          — MP4 H.264 High, yuv420p, AAC 160k, maksimal 30fps. Tanpa target MB memakai CRF 18
+          (setajam mungkin).
         </span>
       </label>
 
@@ -143,7 +150,11 @@ export function CompressSettings({
           </label>
         </div>
 
-        {estimate ? (
+        {targetSizeMb !== null && durationSeconds <= 0 ? (
+          <p className="mt-2 text-[11px] leading-4 text-[var(--text-secondary)]">
+            Durasi video belum terbaca; estimasi bitrate muncul setelah metadata siap.
+          </p>
+        ) : estimate ? (
           <div className="mt-2 space-y-0.5 text-[11px] leading-4">
             <p className="mono text-[var(--text-secondary)]">
               Perkiraan bitrate video{' '}
@@ -151,12 +162,23 @@ export function CompressSettings({
                 {formatKbps(estimate.videoKbps)}
               </span>{' '}
               · kualitas{' '}
-              <span className={`font-semibold ${LEVEL_LABEL[estimate.level].className}`}>
-                {LEVEL_LABEL[estimate.level].text}
+              <span className={`font-semibold ${LEVEL_CLASS[estimate.level]}`}>
+                {QUALITY_LABELS[estimate.level]}
               </span>
             </p>
+            {estimate.resolutionCap !== null && targetSizeMb !== null ? (
+              <p className="text-[var(--text-secondary)]">
+                Resolusi otomatis: maksimal {estimate.resolutionCap}p (scaling lanczos) agar tetap
+                tajam.
+              </p>
+            ) : keepOriginalResolution ? (
+              <p className="text-[var(--text-secondary)]">
+                Resolusi asli dipertahankan (tanpa downscale) — bisa terlihat pecah bila bitrate
+                rendah.
+              </p>
+            ) : null}
             {estimate.warning ? (
-              <p className="text-[var(--warning)]">{estimate.warning}</p>
+              <p className="font-medium text-[var(--danger)]">{estimate.warning}</p>
             ) : null}
           </div>
         ) : (
@@ -166,15 +188,17 @@ export function CompressSettings({
         )}
       </div>
 
-      <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+      <label className="flex cursor-pointer items-start gap-2 text-[11px] text-[var(--text-secondary)]">
         <input
           type="checkbox"
-          checked={autoScale}
+          checked={keepOriginalResolution}
           disabled={disabled}
-          onChange={(event) => onChange({ autoScale: event.target.checked })}
-          className="h-3.5 w-3.5 accent-[var(--accent)]"
+          onChange={(event) => onChange({ keepOriginalResolution: event.target.checked })}
+          className="mt-0.5 h-3.5 w-3.5 accent-[var(--accent)]"
         />
-        Turunkan resolusi otomatis bila bitrate target terlalu rendah (disarankan)
+        <span className="font-medium text-[var(--text-primary)]">
+          Pertahankan Resolusi Asli (Jangan Turunkan ke 720p/480p)
+        </span>
       </label>
     </div>
   );

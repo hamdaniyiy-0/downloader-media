@@ -290,12 +290,29 @@ export async function requestEditedDownload(
   };
 }
 
+export interface EditedOutputMeta {
+  actualBitrateKbps?: number;
+  outputResolution?: string;
+  outputSizeBytes?: number;
+}
+
+function parseOutputMetaHeaders(headers: Headers): EditedOutputMeta {
+  const bitrate = Number(headers.get('x-output-bitrate-kbps') || 0);
+  const size = Number(headers.get('x-output-size-bytes') || 0);
+  const resolution = headers.get('x-output-resolution') || undefined;
+  const meta: EditedOutputMeta = {};
+  if (Number.isFinite(bitrate) && bitrate > 0) meta.actualBitrateKbps = bitrate;
+  if (resolution && resolution !== '-') meta.outputResolution = resolution;
+  if (Number.isFinite(size) && size > 0) meta.outputSizeBytes = size;
+  return meta;
+}
+
 export async function fetchEditedFileBlob(options: {
   url: string;
   filename?: string;
   signal?: AbortSignal;
   onProgress?: (percent: number) => void;
-}): Promise<{ blob: Blob; filename: string }> {
+}): Promise<{ blob: Blob; filename: string; meta: EditedOutputMeta }> {
   let response: Response;
   try {
     response = await fetch(options.url, { signal: options.signal });
@@ -327,11 +344,12 @@ export async function fetchEditedFileBlob(options: {
     options.filename ||
     filenameFromDisposition(response.headers.get('content-disposition')) ||
     'mediavault.mp4';
+  const meta = parseOutputMetaHeaders(response.headers);
 
   if (!response.body) {
     const blob = await response.blob();
     options.onProgress?.(100);
-    return { blob, filename };
+    return { blob, filename, meta };
   }
 
   const reader = response.body.getReader();
@@ -351,7 +369,7 @@ export async function fetchEditedFileBlob(options: {
   }
 
   options.onProgress?.(100);
-  return { blob: new Blob(chunks, { type: contentType || 'video/mp4' }), filename };
+  return { blob: new Blob(chunks, { type: contentType || 'video/mp4' }), filename, meta };
 }
 
 export async function requestMusicMp3Download(request: {

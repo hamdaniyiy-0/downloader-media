@@ -14,9 +14,27 @@ export interface LocalSessionInfo {
   previewUrl: string;
 }
 
+export interface LocalOutputMeta {
+  actualBitrateKbps?: number;
+  outputResolution?: string;
+  outputSizeBytes?: number;
+}
+
 export interface LocalProcessResult {
   blob: Blob;
   filename: string;
+  meta: LocalOutputMeta;
+}
+
+function parseMetaHeaders(getHeader: (name: string) => string | null): LocalOutputMeta {
+  const bitrate = Number(getHeader('x-output-bitrate-kbps') || 0);
+  const size = Number(getHeader('x-output-size-bytes') || 0);
+  const resolution = getHeader('x-output-resolution') || undefined;
+  const meta: LocalOutputMeta = {};
+  if (Number.isFinite(bitrate) && bitrate > 0) meta.actualBitrateKbps = bitrate;
+  if (resolution && resolution !== '-') meta.outputResolution = resolution;
+  if (Number.isFinite(size) && size > 0) meta.outputSizeBytes = size;
+  return meta;
 }
 
 function filenameFromDisposition(header: string | null): string | undefined {
@@ -46,6 +64,7 @@ interface XhrResult {
   contentType: string;
   disposition: string | null;
   buffer: ArrayBuffer;
+  meta: LocalOutputMeta;
 }
 
 function xhrRequest(options: XhrOptions): Promise<XhrResult> {
@@ -77,6 +96,7 @@ function xhrRequest(options: XhrOptions): Promise<XhrResult> {
         contentType,
         disposition: xhr.getResponseHeader('content-disposition'),
         buffer: xhr.response instanceof ArrayBuffer ? xhr.response : new ArrayBuffer(0),
+        meta: parseMetaHeaders((name) => xhr.getResponseHeader(name)),
       });
     };
     xhr.onerror = () => {
@@ -165,6 +185,7 @@ export async function processLocalUpload(
   return {
     blob: toBlob(result, 'video/mp4'),
     filename: filenameFromDisposition(result.disposition) || 'mediavault-video.mp4',
+    meta: result.meta,
   };
 }
 
@@ -199,6 +220,7 @@ export async function processLocalSession(
     blob,
     filename:
       filenameFromDisposition(response.headers.get('content-disposition')) || 'mediavault-video.mp4',
+    meta: parseMetaHeaders((name) => response.headers.get(name)),
   };
 }
 

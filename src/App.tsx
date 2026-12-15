@@ -66,6 +66,7 @@ interface LastAttempt {
   formatId?: string;
   formatLabel: string;
   edits?: VideoEditOptions;
+  originalSizeBytes?: number;
 }
 
 interface InspectError {
@@ -310,13 +311,21 @@ export default function App() {
     formatId: string | undefined,
     formatLabel: string,
     edits: VideoEditOptions,
+    originalSizeBytes?: number,
   ) {
     if (downloadInFlight.current) return;
 
     const controller = new AbortController();
     editAbortControllerRef.current = controller;
     downloadInFlight.current = true;
-    lastAttempt.current = { source, mode: 'edited', formatId, formatLabel, edits };
+    lastAttempt.current = {
+      source,
+      mode: 'edited',
+      formatId,
+      formatLabel,
+      edits,
+      originalSizeBytes,
+    };
     setDownloadState({ status: 'downloading', mode: 'edited', stage: 'preparing', progress: 0 });
 
     try {
@@ -385,6 +394,9 @@ export default function App() {
         manualSaveRequired: true,
         shareFile: resultFile,
         fileSizeBytes: fetched.blob.size,
+        outputBitrateKbps: fetched.meta.actualBitrateKbps,
+        outputResolution: fetched.meta.outputResolution,
+        originalSizeBytes,
       });
     } catch (downloadError) {
       if (downloadError instanceof DownloadError && downloadError.status === 499) {
@@ -687,7 +699,9 @@ export default function App() {
     const formatId = result.platform === 'youtube' ? selectedFormat.formatId : undefined;
     const formatLabel =
       result.platform === 'youtube' ? selectedFormat.label : 'Kualitas HD (Otomatis)';
-    void startEditedDownload(result, formatId, formatLabel, edits);
+    const originalSizeBytes =
+      selectedFormat.approxSizeBytes > 0 ? selectedFormat.approxSizeBytes : undefined;
+    void startEditedDownload(result, formatId, formatLabel, edits, originalSizeBytes);
   };
 
   const handleCancelEdited = () => {
@@ -698,7 +712,13 @@ export default function App() {
     const attempt = lastAttempt.current;
     if (!attempt) return;
     if (attempt.mode === 'edited' && attempt.edits) {
-      void startEditedDownload(attempt.source, attempt.formatId, attempt.formatLabel, attempt.edits);
+      void startEditedDownload(
+        attempt.source,
+        attempt.formatId,
+        attempt.formatLabel,
+        attempt.edits,
+        attempt.originalSizeBytes,
+      );
       return;
     }
     if (attempt.mode === 'mp3') {
