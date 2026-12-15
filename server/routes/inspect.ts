@@ -35,20 +35,20 @@ router.post('/', async (req, res) => {
     });
   } catch (error) {
     if (controller.signal.aborted) return;
-    // Semua kegagalan saat menjalankan yt-dlp dibalas 500 + detail asli,
-    // bukan dibiarkan menjadi 502 tanpa keterangan.
+    // Detail teknis hanya ke log server (Railway Deploy Logs); pengguna
+    // menerima pesan yang ramah dan bisa ditindaklanjuti.
     if (error instanceof MediaError) {
       console.error(`[inspect] ${error.message}${error.detail ? `\n${error.detail}` : ''}`);
       res.status(error.status >= 400 && error.status < 600 ? error.status : 500).json({
         error: `Gagal mengambil metadata: ${error.message}`,
-        detail: error.detail,
       });
       return;
     }
 
-    const detail = error instanceof Error ? error.message : 'Kesalahan tidak diketahui.';
     console.error('[inspect] Kesalahan tak terduga:', error);
-    res.status(500).json({ error: `Gagal mengambil metadata: ${detail}`, detail });
+    res.status(500).json({
+      error: 'Gagal mengambil metadata: kesalahan tak terduga di server. Coba lagi.',
+    });
   }
 });
 

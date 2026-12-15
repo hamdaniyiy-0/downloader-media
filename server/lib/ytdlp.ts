@@ -67,7 +67,10 @@ function getCookiesFile(): Promise<string | null> {
   return file;
 }
 
-const YOUTUBE_PLAYER_CLIENTS = ['mweb', 'android', 'web', 'ios', 'tv', 'android_vr'] as const;
+// `default` (tv+web) memberi daftar format terlengkap sekaligus mendukung cookies.
+// Client mobile diletakkan paling akhir sebagai fallback tanpa cookies.
+const YOUTUBE_PLAYER_CLIENTS = ['default', 'web', 'mweb', 'tv', 'android', 'ios', 'android_vr'] as const;
+const YOUTUBE_COOKIE_UNSUPPORTED_CLIENTS = new Set(['android', 'ios', 'android_vr']);
 const YOUTUBE_TRACKING_PARAMS = ['drli', 'si', 'feature', 'pp', 'ab_channel'];
 let jsRuntimeArgsCache: Promise<string[]> | null = null;
 
@@ -98,7 +101,10 @@ function toStandardYoutubeWatchUrl(url: URL): URL | null {
 }
 
 /**
- * Periksa sekali apakah yt-dlp yang terpasang mendukung `--js-runtimes node`.
+ * Periksa sekali kemampuan yt-dlp terpasang, lalu pilih JS runtime:
+ * Deno bila ada (Railway), fallback Node di mesin lokal Windows.
+ * `--remote-components ejs:npm` mengaktifkan komponen EJS resmi untuk
+ * menyelesaikan signature/n-challenge YouTube.
  */
 function getJsRuntimeArgs(): Promise<string[]> {
   if (jsRuntimeArgsCache) return jsRuntimeArgsCache;
@@ -107,9 +113,27 @@ function getJsRuntimeArgs(): Promise<string[]> {
   const command = ytdlpBin || 'python';
   const args = ytdlpBin ? ['--help'] : ['-m', 'yt_dlp', '--help'];
 
-  jsRuntimeArgsCache = runProcess(command, args, { timeoutMs: 8_000 })
-    .then((result) => (result.stdout.includes('--js-runtimes') ? ['--js-runtimes', 'node'] : []))
-    .catch(() => []);
+  jsRuntimeArgsCache = (async () => {
+    const help = await runProcess(command, args, { timeoutMs: 8_000 }).catch(() => null);
+    if (!help || !help.stdout.includes('--js-runtimes')) return [];
+
+    let runtime = process.env.YTDLP_JS_RUNTIME?.trim();
+    if (!runtime) {
+      const hasDeno = await runProcess('deno', ['--version'], { timeoutMs: 5_000 })
+        .then(() => true)
+        .catch(() => false);
+      runtime = hasDeno ? 'deno' : 'node';
+    }
+
+    const jsArgs = ['--js-runtimes', runtime];
+
+    if (help.stdout.includes('--remote-components')) {
+      jsArgs.push('--remote-components', 'ejs:npm');
+    }
+
+    console.log(`[yt-dlp] JS runtime untuk YouTube: ${runtime}`);
+    return jsArgs;
+  })();
 
   return jsRuntimeArgsCache;
 }
@@ -150,8 +174,14 @@ async function commonYtdlpArgs(
   }
 
   const cookiesFile = await getCookiesFile();
-  if (cookiesFile) {
+  const clientSupportsCookies =
+    !options.playerClient || !YOUTUBE_COOKIE_UNSUPPORTED_CLIENTS.has(options.playerClient);
+  if (cookiesFile && clientSupportsCookies) {
     args.push('--cookies', cookiesFile);
+  } else if (cookiesFile) {
+    console.log(
+      `[yt-dlp] Client "${options.playerClient}" tidak mendukung cookies; menjalankan tanpa --cookies.`,
+    );
   }
 
   return args;
@@ -542,11 +572,7 @@ function mediaErrorFromOutput(output: string, fallback: string): MediaError {
   }
 
   if (text.includes('http error 405') || text.includes('405 method not allowed')) {
-    return new MediaError(
-      `Platform menolak request (HTTP 405). Detail yt-dlp: ${trimmed}`,
-      502,
-      trimmed || undefined,
-    );
+    return new MediaError('Platform menolak request (HTTP 405). Coba lagi beberapa saat lagi.', 502);
   }
 
   if (
@@ -576,7 +602,10 @@ function mediaErrorFromOutput(output: string, fallback: string): MediaError {
   }
 
   if (text.includes('requested format is not available') || text.includes('requested format not available')) {
-    return new MediaError('Format yang dipilih tidak tersedia. Pilih resolusi lain.', 422);
+    return new MediaError(
+      'Format video ini tidak tersedia di server. Coba lagi atau pilih opsi unduhan lain.',
+      422,
+    );
   }
 
   if (text.includes('ffmpeg') && (text.includes('not found') || text.includes('not installed'))) {
@@ -588,7 +617,7 @@ function mediaErrorFromOutput(output: string, fallback: string): MediaError {
   }
 
   return new MediaError(
-    trimmed ? `${fallback} Detail yt-dlp: ${trimmed}` : fallback,
+    fallback,
     502,
     trimmed || undefined,
   );
@@ -1411,7 +1440,9 @@ async function downloadWithYtdlp(options: DownloadOptions): Promise<string> {
     ];
 
   if (options.mode === 'mp3') {
-    args.push('-x', '--audio-format', 'mp3', '--audio-quality', '320K');
+    // Selector audio generik: `ba/b` menangani kasus format audio eksplisit
+    // tidak tersedia pada client YouTube tertentu.
+    args.push('-f', 'ba/b', '-x', '--audio-format', 'mp3', '--audio-quality', '320K');
   } else if (options.forPreview) {
     // Pratinjau iOS Safari & Android Chrome wajib mengutamakan H.264 (avc1) + AAC (mp4a) dalam MP4.
     const previewSelector =
@@ -1419,7 +1450,7 @@ async function downloadWithYtdlp(options: DownloadOptions): Promise<string> {
       'best[height<=720][ext=mp4][vcodec^=avc1][acodec^=mp4a]/' +
       'bestvideo[height<=720][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/' +
       'bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/' +
-      'best[height<=720][ext=mp4]/best[height<=720]/best';
+      'best[height<=720][ext=mp4]/best[height<=720]/bv*+ba/b';
     args.push(
       '-f',
       previewSelector,
@@ -1431,14 +1462,16 @@ async function downloadWithYtdlp(options: DownloadOptions): Promise<string> {
       'ffmpeg:-movflags +faststart',
     );
   } else {
-    let selector = 'bestvideo+bestaudio/best';
+    // Fallback generik `bv*+ba/b` penting untuk YouTube: format eksplisit
+    // hasil inspeksi bisa hilang/berbeda saat download berjalan.
+    let selector = 'bv*+ba/b';
     if (options.formatId) {
       const resMatch = /^res-(\d+)$/.exec(options.formatId);
       if (resMatch) {
         const maxHeight = resMatch[1];
-        selector = `bestvideo[height<=${maxHeight}][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[height<=${maxHeight}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${maxHeight}]+bestaudio/best[height<=${maxHeight}]/best`;
+        selector = `bestvideo[height<=${maxHeight}][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[height<=${maxHeight}][ext=mp4]+bestaudio[ext=m4a]/best[height<=${maxHeight}][ext=mp4]/bv*[height<=${maxHeight}]+ba/b[height<=${maxHeight}]/bv*+ba/b`;
       } else {
-        selector = `${options.formatId}+bestaudio[ext=m4a]/${options.formatId}+bestaudio/${options.formatId}/best[ext=mp4]/best`;
+        selector = `${options.formatId}+bestaudio[ext=m4a]/${options.formatId}+bestaudio/${options.formatId}/bv*+ba/b`;
       }
     }
     args.push(
@@ -1474,13 +1507,33 @@ async function downloadWithYtdlp(options: DownloadOptions): Promise<string> {
     });
   };
 
-  if (platform === 'youtube' || platform === 'youtube-music') {
-    await runYoutubeWithClientFallback(async (client) => {
-      await cleanup();
-      await runOnce(client);
-    }, options.signal);
-  } else {
-    await runOnce();
+  const runWithClientFallback = async () => {
+    if (platform === 'youtube' || platform === 'youtube-music') {
+      await runYoutubeWithClientFallback(async (client) => {
+        await cleanup();
+        await runOnce(client);
+      }, options.signal);
+    } else {
+      await runOnce();
+    }
+  };
+
+  try {
+    await runWithClientFallback();
+  } catch (error) {
+    // Format eksplisit dari hasil inspeksi bisa kedaluwarsa/berbeda per client.
+    // Ulangi sekali dengan selector generik sebelum menyerah ke pengguna.
+    const isFormatError =
+      error instanceof MediaError &&
+      /format yang dipilih tidak tersedia|requested format|no video formats/i.test(
+        `${error.message} ${error.detail ?? ''}`,
+      );
+
+    if (!isFormatError || !options.formatId || options.signal?.aborted) throw error;
+
+    console.warn('[download] Format eksplisit tidak tersedia, mengulang dengan selector generik.');
+    await cleanup();
+    await downloadWithYtdlp({ ...options, formatId: undefined });
   }
 
   const expectedExt = options.mode === 'mp3' ? '.mp3' : '.mp4';
@@ -1845,7 +1898,7 @@ export async function downloadMusicAudio(options: MusicAudioOptions): Promise<st
     '--no-mtime',
     '--no-part',
     '-f',
-    'bestaudio/best',
+    'ba/b',
     '-x',
     '--audio-format',
     'mp3',

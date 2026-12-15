@@ -101,10 +101,8 @@ router.get('/', async (req, res) => {
 
     if (error instanceof MediaError) {
       if (!res.headersSent) {
-        res.status(error.status).json({
-          error: error.message,
-          ...(error.detail ? { detail: error.detail } : {}),
-        });
+        console.error(`[download] ${error.message}${error.detail ? `\n${error.detail}` : ''}`);
+        res.status(error.status).json({ error: error.message });
       } else if (!res.destroyed) {
         res.destroy();
       }

@@ -13,7 +13,24 @@ tanpa gradien neon atau elemen dekoratif berlebihan.
 - Satu tautan per proses. Belum ada antrean, trimmer, preset resolusi, subtitle,
   thumbnail HD, maupun caption.
 
-## FASE 1 — Antrean Multi-Link & Pratinjau (Sedang dikerjakan)
+## DEPLOY (Railway) — Perbaikan "Requested format is not available"
+
+- `Dockerfile` berbasis `node:20-bookworm-slim` + `ffmpeg`, `python3-pip`,
+  `unzip`, `curl`; Deno disalin dari image resmi `denoland/deno:bin` ke
+  `/usr/local/bin/deno`.
+- yt-dlp dipasang via pip: `pip3 install --break-system-packages -U
+  "yt-dlp[default,curl-cffi]"` — `default` membawa `yt-dlp-ejs` (pemecah
+  signature/n-challenge), `curl-cffi` menjaga `--impersonate` TikTok/Instagram.
+- Server menambahkan `--js-runtimes deno` (fallback otomatis ke `node` di lokal)
+  dan `--remote-components ejs:npm` bila didukung versi yt-dlp.
+- Cookies hanya dikirim untuk client YouTube `default`/`web`/`mweb`/`tv`; client
+  `android`/`ios`/`android_vr` berjalan tanpa cookies.
+- Selector audio `ba/b`; video `bv*+ba/b` dengan fallback otomatis ke selector
+  generik bila format eksplisit hasil inspeksi sudah tidak tersedia.
+- Detail teknis yt-dlp hanya ditulis ke `console.error` (Deploy Logs); UI hanya
+  menampilkan pesan ramah yang bisa ditindaklanjuti.
+
+## FASE 1 — Antrean Multi-Link & Pratinjau (Selesai)
 
 ### Backend (`server/routes/inspect.ts`, `server/routes/download.ts`)
 - `POST /api/inspect` mengembalikan `previewUrl` opsional (URL stream progresif
