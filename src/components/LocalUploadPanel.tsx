@@ -399,6 +399,15 @@ export function LocalUploadPanel() {
   return (
     <div className="space-y-3">
       <div
+        role="button"
+        tabIndex={0}
+        onClick={() => inputRef.current?.click()}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            inputRef.current?.click();
+          }
+        }}
         onDragOver={(event) => {
           event.preventDefault();
           setDragging(true);
@@ -409,19 +418,44 @@ export function LocalUploadPanel() {
           setDragging(false);
           acceptFile(event.dataTransfer.files?.[0] ?? null);
         }}
-        className={`rounded-lg border border-dashed p-4 transition-colors ${
-          dragging ? 'border-[var(--accent)] bg-[var(--accent)]/5' : 'border-[var(--border)]'
+        className={`cursor-pointer rounded-xl border-2 border-dashed px-5 py-7 transition-colors sm:px-6 sm:py-8 ${
+          dragging
+            ? 'border-[var(--accent)] bg-[var(--accent)]/5'
+            : 'border-[var(--border)] bg-[var(--background)]/50 hover:border-[var(--accent)]/60 hover:bg-[var(--surface-hover)]/60'
         }`}
       >
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="text-sm font-semibold text-[var(--text-primary)]">
-              Drag &amp; drop video atau foto di sini
-            </p>
-            <p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">
-              Gambar JPG/PNG/WEBP dikompres instan di browser. Video MP4/MOV/WEBM/MKV diproses di
-              server (maks. {Math.round(MAX_LOCAL_VIDEO_BYTES / (1024 * 1024))} MB).
-            </p>
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3.5">
+            <div
+              aria-hidden="true"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--accent)]"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                className="h-5 w-5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="17 8 12 3 7 8" />
+                <line x1="12" y1="3" x2="12" y2="15" />
+              </svg>
+            </div>
+            <div>
+              <p className="text-sm font-semibold text-[var(--text-primary)] sm:text-[15px]">
+                Pilih atau drag &amp; drop video/foto dari Galeri HP atau PC
+              </p>
+              <p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">
+                Foto JPG/PNG/WEBP dikompres instan di browser. Video MP4/MOV/WEBM/MKV diproses di
+                server (maks. {Math.round(MAX_LOCAL_VIDEO_BYTES / (1024 * 1024))} MB).
+              </p>
+              <p className="mt-1.5 text-[11px] font-medium text-[var(--accent)]">
+                Mendukung Kompres Bebas Ukuran, Enhance HD 1080p, dan Share Status WA
+              </p>
+            </div>
           </div>
           <div className="flex shrink-0 gap-2">
             <input
@@ -436,7 +470,10 @@ export function LocalUploadPanel() {
             />
             <button
               type="button"
-              onClick={() => inputRef.current?.click()}
+              onClick={(event) => {
+                event.stopPropagation();
+                inputRef.current?.click();
+              }}
               className="btn-primary h-10 whitespace-nowrap px-4 text-sm"
             >
               Pilih File
@@ -444,7 +481,8 @@ export function LocalUploadPanel() {
             {file ? (
               <button
                 type="button"
-                onClick={() => {
+                onClick={(event) => {
+                  event.stopPropagation();
                   abortRef.current?.abort();
                   abortRef.current = null;
                   if (editorSessionRef.current) {

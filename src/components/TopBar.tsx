@@ -1,26 +1,23 @@
 export type ThemeMode = 'light' | 'dark';
 
 interface TopBarProps {
-  historyCount: number;
   theme: ThemeMode;
   onToggleTheme: () => void;
-  onClearHistory: () => void;
   canInstall?: boolean;
   onInstall?: () => void;
 }
 
 const NAV_ITEMS = [
   { href: '#pengunduh', label: 'Pengunduh' },
+  { href: '#fitur', label: 'Fitur' },
   { href: '#platform', label: 'Platform' },
   { href: '#riwayat', label: 'Riwayat' },
   { href: '#panduan', label: 'Panduan' },
 ];
 
 export function TopBar({
-  historyCount,
   theme,
   onToggleTheme,
-  onClearHistory,
   canInstall = false,
   onInstall,
 }: TopBarProps) {
@@ -102,15 +99,6 @@ export function TopBar({
               </svg>
             )}
             <span className="hidden sm:inline">{isDark ? 'Light' : 'Night'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onClearHistory}
-            disabled={historyCount === 0}
-            className="clear-history-button text-sm font-medium"
-          >
-            Bersihkan Riwayat
           </button>
         </div>
       </div>

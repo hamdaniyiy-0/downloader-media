@@ -741,63 +741,175 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[var(--background)] text-[var(--text-primary)] transition-colors">
       <TopBar
-        historyCount={historyCount}
         theme={theme}
         onToggleTheme={handleToggleTheme}
-        onClearHistory={handleClearHistory}
         canInstall={Boolean(installPrompt)}
         onInstall={() => void handleInstallApp()}
       />
 
       <main className="mx-auto max-w-6xl px-4 md:px-6">
           <section id="pengunduh" className="scroll-mt-28">
-            <div className="pt-10 pb-8 md:pt-16 md:pb-10">
-              <div className="max-w-3xl">
-                <p className="mono text-xs font-medium uppercase tracking-[0.08em] text-[var(--text-secondary)]">
-                  Pengunduh video · HD & MP3
-                </p>
-                <h1 className="mt-3 text-balance text-[clamp(2rem,5vw,3.25rem)] font-bold leading-[1.08] tracking-[-0.035em] text-[var(--text-primary)]">
-                  Unduh video HD. Simpan audio MP3.
-                </h1>
-                <p className="mt-4 max-w-2xl text-[15px] leading-7 text-[var(--text-secondary)] md:text-base">
-                  Tempel tautan publik dari YouTube, YouTube Music, Spotify, TikTok, atau Instagram.
-                  Video HD, audio MP3 320kbps dengan sampul album, slideshow foto, dan carousel
-                  didukung — riwayat tersimpan lokal di perangkat ini.
-                </p>
+            <div className="pt-8 pb-8 md:pt-12 md:pb-10">
+              <div className="grid gap-6 lg:grid-cols-[1.25fr_0.9fr] lg:items-center lg:gap-8">
+                <div>
+                  <p className="mono text-xs font-medium uppercase tracking-[0.08em] text-[var(--text-secondary)]">
+                    MEDIA STUDIO · DOWNLOADER, EDITOR &amp; WHATSAPP HD
+                  </p>
+                  <h1 className="mt-3 text-balance text-[clamp(2rem,4.6vw,3.15rem)] font-bold leading-[1.08] tracking-[-0.035em] text-[var(--text-primary)]">
+                    Unduh HD. Edit &amp; Enhance untuk WhatsApp.
+                  </h1>
+                  <p className="mt-4 max-w-2xl text-[15px] leading-7 text-[var(--text-secondary)] md:text-base">
+                    Unduh video HD &amp; MP3 320kbps (YouTube, YT Music, Spotify, TikTok, Instagram)
+                    atau upload video/foto lokal untuk kompres ukuran bebas, potong/crop 9:16, dan
+                    enhance tajam siap Status WA.
+                  </p>
+                </div>
+
+                <aside
+                  aria-label="Sorotan fitur utama"
+                  className="surface-card p-4 sm:p-5"
+                >
+                  <div className="flex items-center justify-between border-b border-[var(--border)] pb-3">
+                    <p className="mono text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--text-secondary)]">
+                      Kemampuan Studio
+                    </p>
+                    <span className="mono text-[11px] font-medium text-[var(--accent)]">
+                      All-in-One
+                    </span>
+                  </div>
+                  <ul className="mt-3 space-y-2.5">
+                    <li className="flex items-start gap-3">
+                      <span
+                        aria-hidden="true"
+                        className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--background)] text-[var(--accent)]"
+                      >
+                        <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M12 3v12" />
+                          <path d="m7 10 5 5 5-5" />
+                          <path d="M5 21h14" />
+                        </svg>
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[var(--text-primary)]">
+                          1. Auto-HD &amp; MP3 320kbps
+                        </p>
+                        <p className="text-xs text-[var(--text-secondary)]">
+                          Video resolusi terbaik &amp; audio lengkap dengan cover album.
+                        </p>
+                      </div>
+                    </li>
+                    <li className="flex items-start gap-3">
+                      <span
+                        aria-hidden="true"
+                        className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--background)] text-[var(--accent)]"
+                      >
+                        <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <rect x="6" y="3" width="12" height="18" rx="2" />
+                          <path d="M9 8h6" />
+                        </svg>
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[var(--text-primary)]">
+                          2. Editor &amp; Crop Status WA 9:16
+                        </p>
+                        <p className="text-xs text-[var(--text-secondary)]">
+                          Trim durasi presisi, rasio vertikal, dan atur frame video.
+                        </p>
+                      </div>
+                    </li>
+                    <li className="flex items-start gap-3">
+                      <span
+                        aria-hidden="true"
+                        className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--background)] text-[var(--accent)]"
+                      >
+                        <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="m12 3 2.5 5.5L20 11l-5.5 2.5L12 19l-2.5-5.5L4 11l5.5-2.5Z" />
+                        </svg>
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[var(--text-primary)]">
+                          3. Kompres Ukuran Bebas + Enhance HD
+                        </p>
+                        <p className="text-xs text-[var(--text-secondary)]">
+                          Target MB fleksibel dan pertajam detail hingga 1080p.
+                        </p>
+                      </div>
+                    </li>
+                    <li className="flex items-start gap-3">
+                      <span
+                        aria-hidden="true"
+                        className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--background)] text-[var(--accent)]"
+                      >
+                        <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <circle cx="18" cy="5" r="3" />
+                          <circle cx="6" cy="12" r="3" />
+                          <circle cx="18" cy="19" r="3" />
+                          <path d="m8.59 13.51 6.83 3.98" />
+                          <path d="m15.41 6.51-6.82 3.98" />
+                        </svg>
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[var(--text-primary)]">
+                          4. Share Langsung ke WhatsApp
+                        </p>
+                        <p className="text-xs text-[var(--text-secondary)]">
+                          Kirim hasil ke Status WA atau simpan instan ke galeri.
+                        </p>
+                      </div>
+                    </li>
+                  </ul>
+                </aside>
               </div>
 
-              <div className="mt-7">
-                <div
-                  role="tablist"
-                  aria-label="Mode input"
-                  className="mb-3 inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={inputMode === 'link'}
-                    onClick={() => setInputMode('link')}
-                    className={`h-8 rounded-md px-3 text-xs font-semibold transition-colors ${
-                      inputMode === 'link'
-                        ? 'bg-[var(--accent)] text-white'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                    }`}
+              <div className="surface-card mt-7 p-4 sm:p-5">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-3.5">
+                  <div
+                    role="tablist"
+                    aria-label="Mode input"
+                    className="inline-flex w-full rounded-xl border border-[var(--border)] bg-[var(--background)] p-1 sm:w-auto"
                   >
-                    Dari Link Sosmed
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={inputMode === 'upload'}
-                    onClick={() => setInputMode('upload')}
-                    className={`h-8 rounded-md px-3 text-xs font-semibold transition-colors ${
-                      inputMode === 'upload'
-                        ? 'bg-[var(--accent)] text-white'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    Upload Video / Foto
-                  </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={inputMode === 'link'}
+                      onClick={() => setInputMode('link')}
+                      className={`inline-flex h-9 flex-1 items-center justify-center gap-2 rounded-lg px-3.5 text-xs font-semibold transition-all sm:flex-initial ${
+                        inputMode === 'link'
+                          ? 'bg-[var(--accent-solid)] text-white shadow-sm'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                      </svg>
+                      Dari Link Sosmed
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={inputMode === 'upload'}
+                      onClick={() => setInputMode('upload')}
+                      className={`inline-flex h-9 flex-1 items-center justify-center gap-2 rounded-lg px-3.5 text-xs font-semibold transition-all sm:flex-initial ${
+                        inputMode === 'upload'
+                          ? 'bg-[var(--accent-solid)] text-white shadow-sm'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                        <polyline points="17 8 12 3 7 8" />
+                        <line x1="12" y1="3" x2="12" y2="15" />
+                      </svg>
+                      Upload Video / Foto
+                    </button>
+                  </div>
+
+                  <p className="mono hidden text-[11px] text-[var(--text-secondary)] sm:block">
+                    {inputMode === 'link'
+                      ? 'Mode Tautan · YT, Musik, Spotify, TikTok, IG'
+                      : 'Mode Lokal · Editor, Kompres MB & Enhance WA'}
+                  </p>
                 </div>
 
                 {inputMode === 'link' ? (
@@ -886,8 +998,95 @@ export default function App() {
           </section>
 
           <section
+            id="fitur"
+            className="mt-12 scroll-mt-28 border-t border-[var(--border)] pt-8 md:mt-16"
+          >
+            <div className="flex flex-wrap items-baseline justify-between gap-3">
+              <h2 className="text-xl font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                Fitur Studio
+              </h2>
+              <p className="mono text-xs text-[var(--text-secondary)]">04 alat bawaan</p>
+            </div>
+            <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <article className="surface-card p-4 sm:p-5">
+                <div
+                  aria-hidden="true"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--accent)]"
+                >
+                  <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M6 2v14a2 2 0 0 0 2 2h14" />
+                    <path d="M18 22V8a2 2 0 0 0-2-2H2" />
+                  </svg>
+                </div>
+                <h3 className="mt-3 text-sm font-semibold text-[var(--text-primary)]">
+                  Video Editor &amp; Crop
+                </h3>
+                <p className="mt-1.5 text-sm leading-6 text-[var(--text-secondary)]">
+                  Potong durasi (trim), atur rasio 9:16, 1:1, atau 16:9, dan sesuaikan frame dengan mudah.
+                </p>
+              </article>
+
+              <article className="surface-card p-4 sm:p-5">
+                <div
+                  aria-hidden="true"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--accent)]"
+                >
+                  <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M4 14h6v6" />
+                    <path d="M20 10h-6V4" />
+                    <path d="M14 10 21 3" />
+                    <path d="M3 21l7-7" />
+                  </svg>
+                </div>
+                <h3 className="mt-3 text-sm font-semibold text-[var(--text-primary)]">
+                  Kompres Ukuran Bebas
+                </h3>
+                <p className="mt-1.5 text-sm leading-6 text-[var(--text-secondary)]">
+                  Tentukan target MB sesuka hati agar video pas untuk dikirim ke chat maupun Status WA.
+                </p>
+              </article>
+
+              <article className="surface-card p-4 sm:p-5">
+                <div
+                  aria-hidden="true"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--accent)]"
+                >
+                  <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="m12 3 2.5 5.5L20 11l-5.5 2.5L12 19l-2.5-5.5L4 11l5.5-2.5Z" />
+                  </svg>
+                </div>
+                <h3 className="mt-3 text-sm font-semibold text-[var(--text-primary)]">
+                  Enhance Status WA HD
+                </h3>
+                <p className="mt-1.5 text-sm leading-6 text-[var(--text-secondary)]">
+                  Pertajam detail, seimbangkan warna, dan upscale hingga 1080p agar tidak pecah di Status WA.
+                </p>
+              </article>
+
+              <article className="surface-card p-4 sm:p-5">
+                <div
+                  aria-hidden="true"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--accent)]"
+                >
+                  <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                    <circle cx="9" cy="9" r="2" />
+                    <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+                  </svg>
+                </div>
+                <h3 className="mt-3 text-sm font-semibold text-[var(--text-primary)]">
+                  Kompres Foto Instan
+                </h3>
+                <p className="mt-1.5 text-sm leading-6 text-[var(--text-secondary)]">
+                  Perkecil ukuran JPG/PNG/WEBP ke target KB/MB langsung di browser dengan cepat.
+                </p>
+              </article>
+            </div>
+          </section>
+
+          <section
             id="platform"
-            className="mt-16 scroll-mt-28 border-t border-[var(--border)] pt-8 md:mt-20"
+            className="mt-14 scroll-mt-28 border-t border-[var(--border)] pt-8 md:mt-16"
           >
           <div className="flex flex-wrap items-baseline justify-between gap-3">
             <h2 className="text-xl font-semibold tracking-[-0.02em] text-[var(--text-primary)]">Platform</h2>
@@ -938,7 +1137,18 @@ export default function App() {
                 Maksimal 100 unduhan terbaru, hanya di perangkat ini.
               </p>
             </div>
-            <p className="mono text-xs text-[var(--text-secondary)]">{historyCount} entri tersimpan</p>
+            <div className="flex items-center gap-3">
+              <p className="mono text-xs text-[var(--text-secondary)]">{historyCount} entri tersimpan</p>
+              {historyCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={handleClearHistory}
+                  className="clear-history-button text-xs font-medium"
+                >
+                  Bersihkan Riwayat
+                </button>
+              ) : null}
+            </div>
           </div>
           <HistoryTable />
         </section>
