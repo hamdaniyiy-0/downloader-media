@@ -23,6 +23,8 @@ interface VideoEditorPanelProps {
   result: MediaInspectResult;
   formatId?: string;
   downloadState: DownloadUiState;
+  /** Override sumber pratinjau (dipakai untuk video upload lokal). */
+  previewSrcOverride?: string;
   onApplyAndDownload: (edits: VideoEditOptions) => void;
   onCancelDownload: () => void;
   onClose: () => void;
@@ -209,6 +211,7 @@ export function VideoEditorPanel({
   result,
   formatId,
   downloadState,
+  previewSrcOverride,
   onApplyAndDownload,
   onCancelDownload,
   onClose,
@@ -228,9 +231,10 @@ export function VideoEditorPanel({
   const frameAbortRef = useRef<AbortController | null>(null);
 
   const previewSrc = useMemo(() => {
+    if (previewSrcOverride) return previewSrcOverride;
     const base = getApiUrl(`/api/preview?url=${encodeURIComponent(result.sourceUrl)}`);
     return previewReloadKey > 0 ? `${base}&refresh=1&_t=${previewReloadKey}` : base;
-  }, [result.sourceUrl, previewReloadKey]);
+  }, [previewSrcOverride, result.sourceUrl, previewReloadKey]);
 
   const syncVideoElementProperties = () => {
     const video = videoRef.current;
@@ -646,15 +650,17 @@ export function VideoEditorPanel({
                 >
                   {isPlaying ? 'Jeda' : 'Putar'}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void handleSaveFrame()}
-                  disabled={previewStatus !== 'ready' || isBusy || frameSaving}
-                  className="btn-outline h-8 px-3 text-xs"
-                  title="Simpan frame pada posisi pemutar saat ini"
-                >
-                  {frameSaving ? 'Menyimpan Frame…' : 'Simpan Frame (PNG)'}
-                </button>
+                {previewSrcOverride ? null : (
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveFrame()}
+                    disabled={previewStatus !== 'ready' || isBusy || frameSaving}
+                    className="btn-outline h-8 px-3 text-xs"
+                    title="Simpan frame pada posisi pemutar saat ini"
+                  >
+                    {frameSaving ? 'Menyimpan Frame…' : 'Simpan Frame (PNG)'}
+                  </button>
+                )}
                 <label className="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
                   <input
                     type="checkbox"

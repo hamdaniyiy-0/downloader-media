@@ -110,6 +110,31 @@ tanpa gradien neon atau elemen dekoratif berlebihan.
   hasil menyediakan "Bagikan ke WhatsApp / Status WA" (`navigator.share` + file,
   fallback unduh) dan "Simpan ke Perangkat" plus tips ikon HD WhatsApp.
 
+## FASE 5 — Upload File Lokal (Video & Gambar) (Selesai)
+
+### UI & alur (`src/components/LocalUploadPanel.tsx`)
+- Tab "Dari Link Sosmed" / "Upload Video / Foto" di area input utama.
+- Drag & drop + tombol pilih file (`accept="video/*,image/*"`), deteksi otomatis gambar vs video.
+- Gambar: kompres 100% di browser (Canvas), preset WhatsApp HD (sisi panjang maks 2560px),
+  crop Asli/9:16/1:1/16:9, target bebas KB/MB dengan pencarian kualitas bertahap + resize otomatis.
+  Menampilkan ukuran asli vs hasil, persen hemat, dimensi, dan kualitas akhir.
+- Video: preview `<video>` dengan metadata dari browser (object URL dibersihkan saat ganti file/unmount),
+  pilihan "Kompres Cepat" (langsung proses di server) atau "Buka di Video Editor" (trim/crop/filter/teks).
+
+### Backend (`server/routes/local.ts`, dipasang di `/api/local`)
+- `multer.diskStorage` ke `os.tmpdir()/mediavault-local` (streaming ke disk, bukan RAM).
+- Batas upload 500 MB dengan pesan jelas; validasi ekstensi & MIME; `spawn` array tanpa shell.
+- Endpoint: `POST /process-video` (upload + proses sekali jalan), `POST /upload` (sesi editor),
+  `GET /:id/preview` (Range/seek), `POST /:id/process`, `DELETE /:id`.
+- File input & output dihapus di `finally`; pembersihan berkala tiap 5 menit untuk file/sesi > 15 menit.
+- Kompresi memakai pipeline `processEditedVideo` yang sama (bitrate dinamis, auto-scale, WhatsApp HD).
+
+### Berbagi hasil
+- Hasil video/gambar menjadi `File`, lalu `ShareResultCard` menampilkan
+  "Bagikan ke WhatsApp / Status WA" (`navigator.share` + `canShare` + fallback) dan
+  "Simpan ke Perangkat", plus tips ikon HD WhatsApp.
+- Upload memakai `XMLHttpRequest` agar progress upload tampil.
+
 ## Aturan lintas fase
 
 - Tidak mengubah styling dasar; gunakan kelas utilitas/komponen yang ada.

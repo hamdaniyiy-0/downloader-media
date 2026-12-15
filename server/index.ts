@@ -11,6 +11,7 @@ import downloadImageRouter from './routes/downloadImage.js';
 import downloadZipRouter from './routes/downloadZip.js';
 import frameRouter from './routes/frame.js';
 import inspectRouter from './routes/inspect.js';
+import localRouter from './routes/local.js';
 import playlistRouter from './routes/playlist.js';
 import previewRouter from './routes/preview.js';
 
@@ -114,6 +115,7 @@ app.use('/api/download-edited', downloadEditedRouter);
 app.use('/api/download-image', downloadImageRouter);
 app.use('/api/download-zip', downloadZipRouter);
 app.use('/api/frame', frameRouter);
+app.use('/api/local', localRouter);
 
 const distDirectory = path.resolve(__dirname, '../dist');
 if (fs.existsSync(distDirectory)) {

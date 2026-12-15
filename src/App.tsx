@@ -1,6 +1,7 @@
 ﻿import { useEffect, useRef, useState } from 'react';
 import { BatchQueue } from './components/BatchQueue';
 import { HistoryTable } from './components/HistoryTable';
+import { LocalUploadPanel } from './components/LocalUploadPanel';
 import { MusicResultCard } from './components/MusicResultCard';
 import { PlaylistPicker } from './components/PlaylistPicker';
 import { ResultCard } from './components/ResultCard';
@@ -101,6 +102,7 @@ export default function App() {
   const [historyCount, setHistoryCount] = useState(0);
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [playlist, setPlaylist] = useState<PlaylistResult | null>(null);
+  const [inputMode, setInputMode] = useState<'link' | 'upload'>('link');
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const downloadInFlight = useRef(false);
   const editorOpenRef = useRef(false);
@@ -744,20 +746,59 @@ export default function App() {
               </div>
 
               <div className="mt-7">
-                <UrlInput
-                  url={url}
-                  loading={loading}
-                  autoDownloadHd={prefs.autoDownloadHd}
-                  errorMessage={error?.message ?? null}
-                  errorDetail={error?.detail ?? null}
-                  onUrlChange={setUrl}
-                  onInspect={() => void handleInspect()}
-                  onAutoDownloadChange={handleAutoDownloadChange}
-                />
+                <div
+                  role="tablist"
+                  aria-label="Mode input"
+                  className="mb-3 inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={inputMode === 'link'}
+                    onClick={() => setInputMode('link')}
+                    className={`h-8 rounded-md px-3 text-xs font-semibold transition-colors ${
+                      inputMode === 'link'
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    Dari Link Sosmed
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={inputMode === 'upload'}
+                    onClick={() => setInputMode('upload')}
+                    className={`h-8 rounded-md px-3 text-xs font-semibold transition-colors ${
+                      inputMode === 'upload'
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    Upload Video / Foto
+                  </button>
+                </div>
+
+                {inputMode === 'link' ? (
+                  <UrlInput
+                    url={url}
+                    loading={loading}
+                    autoDownloadHd={prefs.autoDownloadHd}
+                    errorMessage={error?.message ?? null}
+                    errorDetail={error?.detail ?? null}
+                    onUrlChange={setUrl}
+                    onInspect={() => void handleInspect()}
+                    onAutoDownloadChange={handleAutoDownloadChange}
+                  />
+                ) : (
+                  <LocalUploadPanel />
+                )}
               </div>
             </div>
 
-            <BatchQueue
+            {inputMode === 'link' ? (
+              <>
+                <BatchQueue
               items={queue}
               processing={loading}
               activeResultId={result?.id ?? null}
@@ -818,6 +859,8 @@ export default function App() {
                 onCancelEdited={handleCancelEdited}
                 onRetry={handleRetryDownload}
               />
+            ) : null}
+              </>
             ) : null}
           </section>
 
