@@ -118,13 +118,13 @@ export function UrlInput({
             type="button"
             onClick={readClipboard}
             disabled={loading}
-            className="paste-button mr-1.5 mt-2 shrink-0 px-3 py-2 text-sm font-semibold"
+            className="paste-button mr-1.5 mt-1.5 min-h-[44px] shrink-0 px-3 py-2 text-sm font-semibold md:mt-2 md:min-h-0"
           >
             Tempel
           </button>
         </div>
 
-        <button type="submit" disabled={loading || !url.trim()} className="btn-primary h-12 shrink-0 md:px-6">
+        <button type="submit" disabled={loading || !url.trim()} className="btn-primary min-h-[44px] w-full shrink-0 md:h-12 md:w-auto md:px-6">
           {loading ? 'Memproses antrean…' : 'Tempel & Unduh HD'}
         </button>
       </form>
@@ -216,13 +216,13 @@ export function UrlInput({
               </details>
             ) : null}
           </div>
-          <div className="flex shrink-0 flex-wrap gap-2">
+          <div className="flex w-full shrink-0 flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap">
             {isNetworkError ? (
               <button
                 type="button"
                 onClick={() => void handleCheckConnection()}
                 disabled={checkingHealth}
-                className="btn-outline h-10 text-sm"
+                className="btn-outline min-h-[44px] w-full text-sm sm:h-10 sm:min-h-0 sm:w-auto"
               >
                 {checkingHealth ? 'Mengecek…' : 'Cek Koneksi'}
               </button>
@@ -231,7 +231,7 @@ export function UrlInput({
               type="button"
               onClick={onInspect}
               disabled={loading}
-              className="btn-outline h-10 text-sm"
+              className="btn-outline min-h-[44px] w-full text-sm sm:h-10 sm:min-h-0 sm:w-auto"
             >
               Coba Lagi
             </button>

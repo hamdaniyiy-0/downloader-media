@@ -424,11 +424,11 @@ export function LocalUploadPanel() {
             : 'border-[var(--border)] bg-[var(--background)]/50 hover:border-[var(--accent)]/60 hover:bg-[var(--surface-hover)]/60'
         }`}
       >
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-3.5">
+        <div className="flex flex-col items-center gap-4 text-center sm:flex-row sm:items-center sm:justify-between sm:text-left">
+          <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start sm:gap-3.5">
             <div
               aria-hidden="true"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--accent)]"
+              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--accent)] sm:h-11 sm:w-11"
             >
               <svg
                 viewBox="0 0 24 24"
@@ -457,7 +457,7 @@ export function LocalUploadPanel() {
               </p>
             </div>
           </div>
-          <div className="flex shrink-0 gap-2">
+          <div className="flex w-full shrink-0 flex-col gap-2 sm:w-auto sm:flex-row">
             <input
               ref={inputRef}
               type="file"
@@ -474,7 +474,7 @@ export function LocalUploadPanel() {
                 event.stopPropagation();
                 inputRef.current?.click();
               }}
-              className="btn-primary h-10 whitespace-nowrap px-4 text-sm"
+              className="btn-primary min-h-[44px] w-full whitespace-nowrap px-4 text-sm sm:h-10 sm:min-h-0 sm:w-auto"
             >
               Pilih File
             </button>
@@ -495,7 +495,7 @@ export function LocalUploadPanel() {
                   setEditorSession(null);
                   resetResults();
                 }}
-                className="btn-outline h-10 whitespace-nowrap text-sm"
+                className="btn-outline min-h-[44px] w-full whitespace-nowrap text-sm sm:h-10 sm:min-h-0 sm:w-auto"
               >
                 Ganti
               </button>
@@ -618,7 +618,7 @@ export function LocalUploadPanel() {
                 type="button"
                 onClick={() => void handleCompressImage()}
                 disabled={imageBusy}
-                className="btn-primary h-10 w-full text-sm"
+                className="btn-primary min-h-[44px] w-full text-sm sm:h-10 sm:min-h-0"
               >
                 {imageBusy ? 'Mengompres…' : 'Kompres Gambar'}
               </button>
@@ -713,7 +713,7 @@ export function LocalUploadPanel() {
                 type="button"
                 onClick={() => void handleCompressVideo()}
                 disabled={videoBusy || !file}
-                className="btn-primary h-10 flex-1 text-sm"
+                className="btn-primary min-h-[44px] w-full text-sm sm:h-10 sm:min-h-0 sm:flex-1"
               >
                 {videoBusy && !editorOpen ? 'Memproses…' : 'Kompres Cepat'}
               </button>
@@ -721,7 +721,7 @@ export function LocalUploadPanel() {
                 type="button"
                 onClick={() => void handleOpenEditor()}
                 disabled={videoBusy || !file}
-                className="btn-outline h-10 flex-1 text-sm"
+                className="btn-outline min-h-[44px] w-full text-sm sm:h-10 sm:min-h-0 sm:flex-1"
               >
                 {editorOpen ? 'Tutup Editor' : 'Buka di Video Editor'}
               </button>

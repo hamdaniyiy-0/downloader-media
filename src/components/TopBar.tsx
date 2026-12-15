@@ -33,7 +33,7 @@ export function TopBar({
           MediaVault <span className="font-semibold text-[var(--text-secondary)]">Studio</span>
         </a>
 
-        <nav aria-label="Navigasi utama" className="hidden items-center gap-6 lg:flex">
+        <nav aria-label="Navigasi utama" className="hidden items-center gap-6 md:flex">
           {NAV_ITEMS.map((item) => (
             <a
               key={item.href}
@@ -52,7 +52,8 @@ export function TopBar({
               onClick={onInstall}
               className="btn-primary inline-flex h-9 px-3 text-xs"
             >
-              Install App
+              <span className="sm:hidden">Install</span>
+              <span className="hidden sm:inline">Install App</span>
             </button>
           ) : null}
           <button
@@ -102,21 +103,6 @@ export function TopBar({
           </button>
         </div>
       </div>
-
-      <nav
-        aria-label="Navigasi seluler"
-        className="flex items-center gap-6 overflow-x-auto border-t border-[var(--border)] px-4 py-2.5 lg:hidden"
-      >
-        {NAV_ITEMS.map((item) => (
-          <a
-            key={item.href}
-            href={item.href}
-            className="nav-link whitespace-nowrap text-sm font-medium text-[var(--text-secondary)]"
-          >
-            {item.label}
-          </a>
-        ))}
-      </nav>
     </header>
   );
 }

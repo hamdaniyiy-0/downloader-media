@@ -230,6 +230,7 @@ export function VideoEditorPanel({
   const [previewReloadKey, setPreviewReloadKey] = useState(0);
   const [frameSaving, setFrameSaving] = useState(false);
   const [frameError, setFrameError] = useState<string | null>(null);
+  const [showAdvancedMobile, setShowAdvancedMobile] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const frameAbortRef = useRef<AbortController | null>(null);
 
@@ -537,9 +538,9 @@ export function VideoEditorPanel({
             <span className="mono">{previewSummary}</span>
           </div>
 
-          <div className="flex min-h-[260px] items-center justify-center rounded-md border border-[var(--border)] bg-slate-950/95 p-3">
+          <div className="flex min-h-[190px] items-center justify-center rounded-md border border-[var(--border)] bg-slate-950/95 p-2.5 md:min-h-[260px] md:p-3">
             <div
-              className={`relative overflow-hidden rounded bg-black ${aspectContainerClass(edits.aspectRatio)}`}
+              className={`relative max-h-[42vh] overflow-hidden rounded bg-black md:max-h-none ${aspectContainerClass(edits.aspectRatio)}`}
             >
               {edits.aspectRatio !== 'original' && edits.fitMode === 'fit' && edits.padStyle === 'blur' ? (
                 <img
@@ -694,7 +695,7 @@ export function VideoEditorPanel({
                 </span>
               </div>
 
-              <div className="relative flex h-8 items-center">
+              <div className="relative flex h-10 items-center md:h-8">
                 {/* Track latar */}
                 <div className="h-2 w-full rounded-full bg-[var(--border)]" />
 
@@ -767,7 +768,7 @@ export function VideoEditorPanel({
                       type="button"
                       onClick={() => updateStartSeconds(edits.startSeconds - 1, true)}
                       disabled={edits.startSeconds <= 0}
-                      className="mono rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--text-primary)] disabled:opacity-40"
+                      className="mono min-h-[36px] min-w-[38px] rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)] disabled:opacity-40 md:min-h-0 md:min-w-0 md:px-1.5 md:py-0.5"
                     >
                       -1s
                     </button>
@@ -780,14 +781,14 @@ export function VideoEditorPanel({
                       onKeyDown={(event) => {
                         if (event.key === 'Enter') event.currentTarget.blur();
                       }}
-                      className="mono w-20 rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-center text-xs text-[var(--text-primary)]"
+                      className="mono min-h-[36px] w-20 rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-center text-xs text-[var(--text-primary)] md:min-h-0 md:py-0.5"
                       aria-label="Waktu mulai format MM:SS"
                     />
                     <button
                       type="button"
                       onClick={() => updateStartSeconds(edits.startSeconds + 1, true)}
                       disabled={edits.startSeconds >= edits.endSeconds - 1}
-                      className="mono rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--text-primary)] disabled:opacity-40"
+                      className="mono min-h-[36px] min-w-[38px] rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)] disabled:opacity-40 md:min-h-0 md:min-w-0 md:px-1.5 md:py-0.5"
                     >
                       +1s
                     </button>
@@ -806,7 +807,7 @@ export function VideoEditorPanel({
                       type="button"
                       onClick={() => updateEndSeconds(edits.endSeconds - 1, true)}
                       disabled={edits.endSeconds <= edits.startSeconds + 1}
-                      className="mono rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--text-primary)] disabled:opacity-40"
+                      className="mono min-h-[36px] min-w-[38px] rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)] disabled:opacity-40 md:min-h-0 md:min-w-0 md:px-1.5 md:py-0.5"
                     >
                       -1s
                     </button>
@@ -819,14 +820,14 @@ export function VideoEditorPanel({
                       onKeyDown={(event) => {
                         if (event.key === 'Enter') event.currentTarget.blur();
                       }}
-                      className="mono w-20 rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-center text-xs text-[var(--text-primary)]"
+                      className="mono min-h-[36px] w-20 rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-center text-xs text-[var(--text-primary)] md:min-h-0 md:py-0.5"
                       aria-label="Waktu selesai format MM:SS"
                     />
                     <button
                       type="button"
                       onClick={() => updateEndSeconds(edits.endSeconds + 1, true)}
                       disabled={edits.endSeconds >= maxDuration}
-                      className="mono rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--text-primary)] disabled:opacity-40"
+                      className="mono min-h-[36px] min-w-[38px] rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)] disabled:opacity-40 md:min-h-0 md:min-w-0 md:px-1.5 md:py-0.5"
                     >
                       +1s
                     </button>
@@ -863,7 +864,7 @@ export function VideoEditorPanel({
           {/* Rasio Aspek & Reframe */}
           <div>
             <p className="text-xs font-semibold text-[var(--text-secondary)]">Rasio Aspek & Crop</p>
-            <div className="mt-2 grid grid-cols-4 gap-1.5">
+            <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
               {ASPECT_OPTIONS.map((option) => {
                 const active = edits.aspectRatio === option.value;
                 return (
@@ -872,7 +873,7 @@ export function VideoEditorPanel({
                     type="button"
                     onClick={() => setEdits((prev) => ({ ...prev, aspectRatio: option.value }))}
                     title={option.hint}
-                    className={`rounded-md border px-2 py-1.5 text-xs font-semibold transition-colors ${
+                    className={`min-h-[40px] rounded-md border px-2 py-1.5 text-xs font-semibold transition-colors sm:min-h-0 ${
                       active
                         ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
                         : 'border-[var(--border)] bg-[var(--background)] text-[var(--text-primary)] hover:border-[var(--text-secondary)]'
@@ -972,6 +973,22 @@ export function VideoEditorPanel({
             ) : null}
           </div>
 
+          {/* Toggle Pengaturan Lanjutan di Mobile */}
+          <div className="border-t border-[var(--border)] pt-3 md:hidden">
+            <button
+              type="button"
+              onClick={() => setShowAdvancedMobile((prev) => !prev)}
+              aria-expanded={showAdvancedMobile}
+              className="btn-outline min-h-[40px] w-full justify-between px-3 text-xs"
+            >
+              <span>Pengaturan Lanjutan (Orientasi, Warna, Audio, Teks)</span>
+              <span className="mono text-[11px] text-[var(--text-secondary)]">
+                {showAdvancedMobile ? 'Tutup ▲' : 'Buka ▼'}
+              </span>
+            </button>
+          </div>
+
+          <div className={showAdvancedMobile ? 'space-y-4' : 'hidden space-y-4 md:block'}>
           {/* Orientasi */}
           <div className="border-t border-[var(--border)] pt-3">
             <p className="text-xs font-semibold text-[var(--text-secondary)]">Orientasi</p>
@@ -1264,6 +1281,7 @@ export function VideoEditorPanel({
               </label>
             </div>
           </div>
+          </div>
 
           {/* Kompres & Optimasi WhatsApp */}
           <div className="border-t border-[var(--border)] pt-3">
@@ -1354,12 +1372,12 @@ export function VideoEditorPanel({
               </div>
             ) : null}
 
-            <div className="flex gap-2">
+            <div className="flex flex-col gap-2 sm:flex-row">
               <button
                 type="button"
                 onClick={() => onApplyAndDownload(edits)}
                 disabled={isBusy}
-                className="btn-primary h-10 flex-1 text-sm"
+                className="btn-primary min-h-[44px] w-full text-sm sm:h-10 sm:min-h-0 sm:flex-1"
               >
                 {stageLabel(downloadState)}
               </button>
@@ -1367,7 +1385,7 @@ export function VideoEditorPanel({
                 <button
                   type="button"
                   onClick={onCancelDownload}
-                  className="btn-outline h-10 border-[var(--danger)] px-3 text-sm text-[var(--danger)]"
+                  className="btn-outline min-h-[44px] w-full border-[var(--danger)] px-3 text-sm text-[var(--danger)] sm:h-10 sm:min-h-0 sm:w-auto"
                 >
                   Batalkan
                 </button>
@@ -1381,7 +1399,7 @@ export function VideoEditorPanel({
                 href={downloadState.downloadUrl}
                 download={downloadState.filename || true}
                 rel="noopener"
-                className="btn-primary h-10 w-full text-sm"
+                className="btn-primary min-h-[44px] w-full text-sm sm:h-10 sm:min-h-0"
               >
                 {edits.outputFormat === 'mp3'
                   ? 'Simpan Audio MP3 Sekarang'

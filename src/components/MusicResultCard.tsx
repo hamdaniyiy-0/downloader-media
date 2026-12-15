@@ -102,7 +102,7 @@ export function MusicResultCard({
               type="button"
               onClick={onDownloadMp3}
               disabled={isDownloading}
-              className="btn-primary h-10 whitespace-nowrap text-sm"
+              className="btn-primary min-h-[44px] w-full whitespace-nowrap text-sm sm:h-10 sm:min-h-0 sm:w-auto"
             >
               {isAudioDownloading
                 ? downloadState.stage === 'preparing'
@@ -136,7 +136,7 @@ export function MusicResultCard({
                     href={downloadState.downloadUrl}
                     download={downloadState.filename || true}
                     rel="noopener"
-                    className="btn-primary h-10 whitespace-nowrap text-sm"
+                    className="btn-primary min-h-[44px] w-full whitespace-nowrap text-sm sm:h-10 sm:min-h-0 sm:w-auto"
                   >
                     Simpan Audio MP3 Sekarang
                   </a>

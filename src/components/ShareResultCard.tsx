@@ -127,11 +127,15 @@ export function ShareResultCard({
           type="button"
           onClick={() => void shareToWhatsApp()}
           disabled={sharing}
-          className="btn-primary h-10 flex-1 whitespace-nowrap text-sm"
+          className="btn-primary min-h-[44px] w-full whitespace-nowrap text-sm sm:h-10 sm:min-h-0 sm:flex-1"
         >
           {sharing ? 'Membuka layar berbagi…' : 'Bagikan ke WhatsApp / Status WA'}
         </button>
-        <button type="button" onClick={saveFile} className="btn-outline h-10 whitespace-nowrap text-sm">
+        <button
+          type="button"
+          onClick={saveFile}
+          className="btn-outline min-h-[44px] w-full whitespace-nowrap text-sm sm:h-10 sm:min-h-0 sm:w-auto"
+        >
           Simpan ke Perangkat
         </button>
       </div>

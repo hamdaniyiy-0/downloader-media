@@ -739,7 +739,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--background)] text-[var(--text-primary)] transition-colors">
+    <div className="min-h-screen overflow-x-hidden bg-[var(--background)] pb-24 text-[var(--text-primary)] transition-colors md:pb-0">
       <TopBar
         theme={theme}
         onToggleTheme={handleToggleTheme}
@@ -866,42 +866,42 @@ export default function App() {
                   <div
                     role="tablist"
                     aria-label="Mode input"
-                    className="inline-flex w-full rounded-xl border border-[var(--border)] bg-[var(--background)] p-1 sm:w-auto"
+                    className="grid w-full grid-cols-2 rounded-xl border border-[var(--border)] bg-[var(--background)] p-1 sm:inline-flex sm:w-auto"
                   >
                     <button
                       type="button"
                       role="tab"
                       aria-selected={inputMode === 'link'}
                       onClick={() => setInputMode('link')}
-                      className={`inline-flex h-9 flex-1 items-center justify-center gap-2 rounded-lg px-3.5 text-xs font-semibold transition-all sm:flex-initial ${
+                      className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg px-3 text-xs font-semibold transition-all sm:h-9 sm:min-h-0 sm:px-3.5 ${
                         inputMode === 'link'
                           ? 'bg-[var(--accent-solid)] text-white shadow-sm'
                           : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                       }`}
                     >
-                      <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                         <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
                         <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
                       </svg>
-                      Dari Link Sosmed
+                      <span className="truncate">Dari Link Sosmed</span>
                     </button>
                     <button
                       type="button"
                       role="tab"
                       aria-selected={inputMode === 'upload'}
                       onClick={() => setInputMode('upload')}
-                      className={`inline-flex h-9 flex-1 items-center justify-center gap-2 rounded-lg px-3.5 text-xs font-semibold transition-all sm:flex-initial ${
+                      className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg px-3 text-xs font-semibold transition-all sm:h-9 sm:min-h-0 sm:px-3.5 ${
                         inputMode === 'upload'
                           ? 'bg-[var(--accent-solid)] text-white shadow-sm'
                           : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                       }`}
                     >
-                      <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <svg aria-hidden="true" viewBox="0 0 24 24" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                         <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                         <polyline points="17 8 12 3 7 8" />
                         <line x1="12" y1="3" x2="12" y2="15" />
                       </svg>
-                      Upload Video / Foto
+                      <span className="truncate">Upload Video / Foto</span>
                     </button>
                   </div>
 
@@ -1185,6 +1185,58 @@ export default function App() {
           <p>Unduh hanya konten yang Anda berhak simpan.</p>
         </footer>
       </main>
+
+      <nav
+        aria-label="Navigasi cepat mobile"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-[var(--border)] bg-[var(--surface)]/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
+      >
+        <div className="mx-auto grid h-16 max-w-md grid-cols-4">
+          <a
+            href="#pengunduh"
+            className="flex flex-col items-center justify-center gap-1 text-[11px] font-medium text-[var(--text-secondary)] active:text-[var(--accent)]"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 3v12" />
+              <path d="m7 10 5 5 5-5" />
+              <path d="M5 21h14" />
+            </svg>
+            <span>Studio</span>
+          </a>
+          <a
+            href="#platform"
+            className="flex flex-col items-center justify-center gap-1 text-[11px] font-medium text-[var(--text-secondary)] active:text-[var(--accent)]"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="3" width="7" height="7" rx="1.5" />
+              <rect x="14" y="3" width="7" height="7" rx="1.5" />
+              <rect x="3" y="14" width="7" height="7" rx="1.5" />
+              <rect x="14" y="14" width="7" height="7" rx="1.5" />
+            </svg>
+            <span>Platform</span>
+          </a>
+          <a
+            href="#riwayat"
+            className="flex flex-col items-center justify-center gap-1 text-[11px] font-medium text-[var(--text-secondary)] active:text-[var(--accent)]"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <polyline points="12 7 12 12 15 14" />
+            </svg>
+            <span>Riwayat</span>
+          </a>
+          <a
+            href="#panduan"
+            className="flex flex-col items-center justify-center gap-1 text-[11px] font-medium text-[var(--text-secondary)] active:text-[var(--accent)]"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+              <line x1="12" y1="17" x2="12.01" y2="17" />
+            </svg>
+            <span>Panduan</span>
+          </a>
+        </div>
+      </nav>
     </div>
   );
 }

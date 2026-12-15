@@ -330,28 +330,41 @@ button:disabled {
   appearance: none;
   background: transparent;
   pointer-events: none;
+  touch-action: none;
 }
 
 .dual-range-input::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
   pointer-events: auto;
-  width: 16px;
-  height: 16px;
+  width: 22px;
+  height: 22px;
   border-radius: 9999px;
   background: var(--accent);
   border: 2px solid var(--surface);
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.35);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.4);
   cursor: ew-resize;
 }
 
 .dual-range-input::-moz-range-thumb {
   pointer-events: auto;
-  width: 16px;
-  height: 16px;
+  width: 22px;
+  height: 22px;
   border-radius: 9999px;
   background: var(--accent);
   border: 2px solid var(--surface);
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.35);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.4);
   cursor: ew-resize;
+}
+
+@media (min-width: 768px) {
+  .dual-range-input::-webkit-slider-thumb {
+    width: 16px;
+    height: 16px;
+  }
+
+  .dual-range-input::-moz-range-thumb {
+    width: 16px;
+    height: 16px;
+  }
 }

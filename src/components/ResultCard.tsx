@@ -192,7 +192,7 @@ export function ResultCard({
                 type="button"
                 onClick={onDownloadVideo}
                 disabled={isDownloading}
-                className="btn-primary h-10 whitespace-nowrap text-sm"
+                className="btn-primary min-h-[44px] w-full whitespace-nowrap text-sm sm:h-10 sm:min-h-0 sm:w-auto"
               >
                 {isVideoDownloading
                   ? 'Mengunduh…'
@@ -209,7 +209,7 @@ export function ResultCard({
                 onClick={onToggleEditor}
                 disabled={isDownloading}
                 aria-expanded={editorOpen}
-                className={`btn-outline h-10 whitespace-nowrap text-sm ${
+                className={`btn-outline min-h-[44px] w-full whitespace-nowrap text-sm sm:h-10 sm:min-h-0 sm:w-auto ${
                   editorOpen ? 'border-[var(--accent)] text-[var(--accent)]' : ''
                 }`}
               >
@@ -219,7 +219,7 @@ export function ResultCard({
                 type="button"
                 onClick={onDownloadMp3}
                 disabled={isDownloading}
-                className="btn-outline h-10 whitespace-nowrap text-sm"
+                className="btn-outline min-h-[44px] w-full whitespace-nowrap text-sm sm:h-10 sm:min-h-0 sm:w-auto"
               >
                 {isAudioDownloading ? 'Mengunduh…' : 'Unduh Audio MP3'}
               </button>
@@ -270,7 +270,7 @@ export function ResultCard({
                   quickEnhancePreset === 'none' &&
                   quickUpscaleTarget === 'original')
               }
-              className="btn-primary mt-2 h-10 w-full text-sm"
+              className="btn-primary mt-2 min-h-[44px] w-full text-sm sm:h-10 sm:min-h-0"
             >
               {isEditDownloading
                 ? 'Memproses kompres…'

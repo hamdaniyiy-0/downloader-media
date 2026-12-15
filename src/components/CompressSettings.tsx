@@ -74,6 +74,7 @@ export function CompressSettings({
   const [customInput, setCustomInput] = useState(
     targetSizeMb !== null ? String(targetSizeMb) : '',
   );
+  const [showEnhanceMobile, setShowEnhanceMobile] = useState(false);
 
   useEffect(() => {
     setCustomInput(targetSizeMb !== null ? String(targetSizeMb) : '');
@@ -173,22 +174,33 @@ export function CompressSettings({
           <p className="text-xs font-semibold text-[var(--text-primary)]">
             Enhance HD &amp; Resolusi (Status WA)
           </p>
-          <button
-            type="button"
-            onClick={applyStatusWaPreset}
-            disabled={disabled}
-            className="btn-primary h-7 whitespace-nowrap px-2 text-[11px]"
-            title="Setel otomatis: Upscale 1080p, Natural HD, WhatsApp HD Optimal, target 15 MB"
-          >
-            1-Klik Siap Status WA HD
-          </button>
+          <div className="flex w-full items-center gap-2 sm:w-auto">
+            <button
+              type="button"
+              onClick={applyStatusWaPreset}
+              disabled={disabled}
+              className="btn-primary min-h-[38px] flex-1 whitespace-nowrap px-2.5 text-[11px] sm:h-7 sm:min-h-0 sm:flex-initial sm:px-2"
+              title="Setel otomatis: Upscale 1080p, Natural HD, WhatsApp HD Optimal, target 15 MB"
+            >
+              1-Klik Siap Status WA HD
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowEnhanceMobile((prev) => !prev)}
+              aria-expanded={showEnhanceMobile}
+              className="btn-outline min-h-[38px] px-2.5 text-[11px] md:hidden"
+            >
+              {showEnhanceMobile ? 'Tutup' : 'Opsi'}
+            </button>
+          </div>
         </div>
 
+        <div className={showEnhanceMobile ? 'space-y-2.5' : 'hidden space-y-2 md:block'}>
         <div>
           <span className="mb-1 block text-[11px] font-semibold text-[var(--text-secondary)]">
             Resolusi Output
           </span>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap">
             {UPSCALE_OPTIONS.map((option) => (
               <button
                 key={option.value}
@@ -196,7 +208,7 @@ export function CompressSettings({
                 disabled={disabled}
                 title={option.hint}
                 onClick={() => onChange({ upscaleTarget: option.value })}
-                className={`h-7 rounded-md border px-2 text-[11px] font-medium transition-colors ${
+                className={`min-h-[38px] rounded-md border px-2 text-[11px] font-medium transition-colors sm:h-7 sm:min-h-0 ${
                   upscaleTarget === option.value
                     ? 'border-[var(--accent)] text-[var(--accent)]'
                     : 'border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -212,7 +224,7 @@ export function CompressSettings({
           <span className="mb-1 block text-[11px] font-semibold text-[var(--text-secondary)]">
             Enhance Kejernihan
           </span>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap">
             {ENHANCE_OPTIONS.map((option) => (
               <button
                 key={option.value}
@@ -220,7 +232,7 @@ export function CompressSettings({
                 disabled={disabled}
                 title={option.hint}
                 onClick={() => onChange({ enhancePreset: option.value })}
-                className={`h-7 rounded-md border px-2 text-[11px] font-medium transition-colors ${
+                className={`min-h-[38px] rounded-md border px-2 text-[11px] font-medium transition-colors sm:h-7 sm:min-h-0 ${
                   enhancePreset === option.value
                     ? 'border-[var(--accent)] text-[var(--accent)]'
                     : 'border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -235,6 +247,7 @@ export function CompressSettings({
             dan penguat warna; nilai kontras/saturasi editor tetap digabung.
           </p>
         </div>
+        </div>
 
         {slowEnhanceNote ? (
           <p className="text-[11px] leading-4 text-[var(--warning)]">
@@ -248,7 +261,7 @@ export function CompressSettings({
         <span className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
           Target Ukuran File (Bebas MB)
         </span>
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="grid grid-cols-3 gap-1.5 sm:flex sm:flex-wrap sm:items-center">
           {SIZE_PRESETS.map((preset) => {
             const active = targetSizeMb === preset.value;
             return (
@@ -257,7 +270,7 @@ export function CompressSettings({
                 type="button"
                 disabled={disabled}
                 onClick={() => onChange({ targetSizeMb: preset.value })}
-                className={`h-7 rounded-md border px-2 text-[11px] font-medium transition-colors ${
+                className={`min-h-[38px] rounded-md border px-2 text-[11px] font-medium transition-colors sm:h-7 sm:min-h-0 ${
                   active
                     ? 'border-[var(--accent)] text-[var(--accent)]'
                     : 'border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -267,7 +280,7 @@ export function CompressSettings({
               </button>
             );
           })}
-          <label className="flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+          <label className="col-span-3 flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] sm:col-span-1">
             <span className="sr-only">Ukuran custom MB</span>
             <input
               id={`${idPrefix}-target-mb`}
@@ -279,7 +292,7 @@ export function CompressSettings({
               disabled={disabled}
               onChange={(event) => handleCustomChange(event.target.value)}
               placeholder="Custom"
-              className="h-7 w-20 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 text-right text-[11px] text-[var(--text-primary)] tabular-nums"
+              className="min-h-[38px] flex-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 text-right text-[11px] text-[var(--text-primary)] tabular-nums sm:h-7 sm:min-h-0 sm:w-20 sm:flex-none"
             />
             <span>MB</span>
           </label>
