@@ -103,6 +103,8 @@ function createDefaultEdits(durationSeconds: number): VideoEditOptions {
     waHdOptimize: false,
     autoScale: true,
     keepOriginalResolution: false,
+    enhancePreset: 'none',
+    upscaleTarget: 'original',
   };
 }
 
@@ -1270,6 +1272,8 @@ export function VideoEditorPanel({
               targetSizeMb={edits.targetSizeMb}
               waHdOptimize={edits.waHdOptimize}
               keepOriginalResolution={edits.keepOriginalResolution}
+              enhancePreset={edits.enhancePreset}
+              upscaleTarget={edits.upscaleTarget}
               durationSeconds={estimatedOutputDuration}
               muted={edits.muted || edits.volumePercent === 0}
               disabled={isBusy}
@@ -1285,6 +1289,18 @@ export function VideoEditorPanel({
               }
               onUseStatusRatio={() =>
                 setEdits((prev) => ({ ...prev, aspectRatio: '9:16', fitMode: 'fill' }))
+              }
+              onApplyStatusWaPreset={() =>
+                setEdits((prev) => {
+                  if (prev.aspectRatio === '9:16') return prev;
+                  const video = videoRef.current;
+                  const sourceVertical =
+                    !!video && video.videoWidth > 0 && video.videoHeight > video.videoWidth;
+                  // Video sumber yang sudah vertikal (rasio Asli) dipertahankan; selain itu
+                  // setel 9:16 agar siap Status WhatsApp.
+                  if (sourceVertical && prev.aspectRatio === 'original') return prev;
+                  return { ...prev, aspectRatio: '9:16', fitMode: 'fill' };
+                })
               }
             />
           </div>

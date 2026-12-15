@@ -104,6 +104,8 @@ export interface DownloadUiState {
   outputBitrateKbps?: number;
   /** Label resolusi hasil, mis. "1080p". */
   outputResolution?: string;
+  /** Label resolusi sumber sebelum diproses, mis. "480p". */
+  sourceResolution?: string;
   /** Ukuran file sumber sebelum dikompres (bila diketahui). */
   originalSizeBytes?: number;
 }
@@ -119,6 +121,8 @@ export type OverlayColor = 'white' | 'yellow' | 'black' | 'red';
 export type ColorPreset = 'normal' | 'vivid' | 'warm' | 'bw';
 export type EditOutputFormat = 'original' | '1080p' | '720p' | 'mp3' | 'gif' | 'webp';
 export type AudioFadeSeconds = 0 | 0.5 | 1;
+export type EnhancePreset = 'none' | 'natural' | 'vivid_sharp';
+export type UpscaleTarget = 'original' | '720p' | '1080p';
 
 export interface VideoEditOptions {
   startSeconds: number;
@@ -148,4 +152,6 @@ export interface VideoEditOptions {
   waHdOptimize: boolean;
   autoScale: boolean;
   keepOriginalResolution: boolean;
+  enhancePreset: EnhancePreset;
+  upscaleTarget: UpscaleTarget;
 }

@@ -294,16 +294,19 @@ export interface EditedOutputMeta {
   actualBitrateKbps?: number;
   outputResolution?: string;
   outputSizeBytes?: number;
+  sourceResolution?: string;
 }
 
 function parseOutputMetaHeaders(headers: Headers): EditedOutputMeta {
   const bitrate = Number(headers.get('x-output-bitrate-kbps') || 0);
   const size = Number(headers.get('x-output-size-bytes') || 0);
   const resolution = headers.get('x-output-resolution') || undefined;
+  const sourceResolution = headers.get('x-source-resolution') || undefined;
   const meta: EditedOutputMeta = {};
   if (Number.isFinite(bitrate) && bitrate > 0) meta.actualBitrateKbps = bitrate;
   if (resolution && resolution !== '-') meta.outputResolution = resolution;
   if (Number.isFinite(size) && size > 0) meta.outputSizeBytes = size;
+  if (sourceResolution && sourceResolution !== '-') meta.sourceResolution = sourceResolution;
   return meta;
 }
 

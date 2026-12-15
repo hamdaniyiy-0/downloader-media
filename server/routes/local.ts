@@ -170,6 +170,7 @@ interface OutputMeta {
   actualBitrateKbps: number;
   outputResolution: string;
   outputSizeBytes: number;
+  sourceResolution: string;
 }
 
 async function streamResult(
@@ -192,6 +193,7 @@ async function streamResult(
   res.setHeader('X-Output-Bitrate-Kbps', String(meta.actualBitrateKbps));
   res.setHeader('X-Output-Resolution', meta.outputResolution);
   res.setHeader('X-Output-Size-Bytes', String(meta.outputSizeBytes));
+  res.setHeader('X-Source-Resolution', meta.sourceResolution);
   await pipeline(createReadStream(outputPath), res);
 }
 
@@ -230,6 +232,7 @@ async function runLocalProcess(options: {
       actualBitrateKbps: processed.actualBitrateKbps,
       outputResolution: processed.outputResolution,
       outputSizeBytes: processed.outputSizeBytes,
+      sourceResolution: processed.sourceResolution,
     },
   };
 }

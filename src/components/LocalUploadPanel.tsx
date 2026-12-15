@@ -49,6 +49,7 @@ interface VideoResult {
   size: number;
   actualBitrateKbps?: number;
   outputResolution?: string;
+  sourceResolution?: string;
 }
 
 export function LocalUploadPanel() {
@@ -71,6 +72,10 @@ export function LocalUploadPanel() {
   const [videoWa, setVideoWa] = useState(true);
   const [videoTargetMb, setVideoTargetMb] = useState<number | null>(null);
   const [videoKeepOriginal, setVideoKeepOriginal] = useState(false);
+  const [videoEnhancePreset, setVideoEnhancePreset] =
+    useState<VideoEditOptions['enhancePreset']>('none');
+  const [videoUpscaleTarget, setVideoUpscaleTarget] =
+    useState<VideoEditOptions['upscaleTarget']>('original');
   const [videoBusy, setVideoBusy] = useState(false);
   const [videoProgress, setVideoProgress] = useState(0);
   const [videoStage, setVideoStage] = useState<string | null>(null);
@@ -228,8 +233,14 @@ export function LocalUploadPanel() {
       targetSizeMb: videoTargetMb,
       waHdOptimize: videoWa,
       keepOriginalResolution: videoKeepOriginal,
+      enhancePreset: videoEnhancePreset,
+      upscaleTarget: videoUpscaleTarget,
     });
   };
+
+  const sourceResolutionLabel = videoMeta
+    ? `${Math.min(videoMeta.width, videoMeta.height)}p`
+    : undefined;
 
   const startVideoOperation = (label: string) => {
     const controller = new AbortController();
@@ -262,6 +273,7 @@ export function LocalUploadPanel() {
         size: result.blob.size,
         actualBitrateKbps: result.meta?.actualBitrateKbps,
         outputResolution: result.meta?.outputResolution,
+        sourceResolution: result.meta?.sourceResolution,
       });
       setVideoStage(null);
     } catch (processError) {
@@ -329,6 +341,7 @@ export function LocalUploadPanel() {
         size: result.blob.size,
         actualBitrateKbps: result.meta?.actualBitrateKbps,
         outputResolution: result.meta?.outputResolution,
+        sourceResolution: result.meta?.sourceResolution,
       });
       deleteLocalSession(editorSession.id);
       editorSessionRef.current = null;
@@ -626,6 +639,8 @@ export function LocalUploadPanel() {
               targetSizeMb={videoTargetMb}
               waHdOptimize={videoWa}
               keepOriginalResolution={videoKeepOriginal}
+              enhancePreset={videoEnhancePreset}
+              upscaleTarget={videoUpscaleTarget}
               durationSeconds={videoMeta?.duration ?? 0}
               disabled={videoBusy}
               onChange={(patch) => {
@@ -633,6 +648,12 @@ export function LocalUploadPanel() {
                 if (patch.waHdOptimize !== undefined) setVideoWa(patch.waHdOptimize);
                 if (patch.keepOriginalResolution !== undefined) {
                   setVideoKeepOriginal(patch.keepOriginalResolution);
+                }
+                if (patch.enhancePreset !== undefined) {
+                  setVideoEnhancePreset(patch.enhancePreset);
+                }
+                if (patch.upscaleTarget !== undefined) {
+                  setVideoUpscaleTarget(patch.upscaleTarget);
                 }
               }}
             />
@@ -678,6 +699,7 @@ export function LocalUploadPanel() {
               originalSizeBytes={file?.size}
               outputResolution={videoResult.outputResolution}
               outputBitrateKbps={videoResult.actualBitrateKbps}
+              sourceResolution={videoResult.sourceResolution ?? sourceResolutionLabel}
             />
           ) : null}
 

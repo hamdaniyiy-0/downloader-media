@@ -50,6 +50,8 @@ export function ResultCard({
   const [quickTargetMb, setQuickTargetMb] = useState<number | null>(null);
   const [quickWaHd, setQuickWaHd] = useState(false);
   const [quickKeepOriginal, setQuickKeepOriginal] = useState(false);
+  const [quickEnhancePreset, setQuickEnhancePreset] = useState<VideoEditOptions['enhancePreset']>('none');
+  const [quickUpscaleTarget, setQuickUpscaleTarget] = useState<VideoEditOptions['upscaleTarget']>('original');
 
   useEffect(() => {
     setPreviewFailed(false);
@@ -230,6 +232,8 @@ export function ResultCard({
               targetSizeMb={quickTargetMb}
               waHdOptimize={quickWaHd}
               keepOriginalResolution={quickKeepOriginal}
+              enhancePreset={quickEnhancePreset}
+              upscaleTarget={quickUpscaleTarget}
               durationSeconds={result.durationSeconds}
               disabled={isDownloading}
               onChange={(patch) => {
@@ -238,6 +242,8 @@ export function ResultCard({
                 if (patch.keepOriginalResolution !== undefined) {
                   setQuickKeepOriginal(patch.keepOriginalResolution);
                 }
+                if (patch.enhancePreset !== undefined) setQuickEnhancePreset(patch.enhancePreset);
+                if (patch.upscaleTarget !== undefined) setQuickUpscaleTarget(patch.upscaleTarget);
               }}
             />
             <button
@@ -251,11 +257,19 @@ export function ResultCard({
                       targetSizeMb: quickTargetMb,
                       waHdOptimize: quickWaHd,
                       keepOriginalResolution: quickKeepOriginal,
+                      enhancePreset: quickEnhancePreset,
+                      upscaleTarget: quickUpscaleTarget,
                     },
                   ),
                 )
               }
-              disabled={isDownloading || (!quickWaHd && quickTargetMb === null)}
+              disabled={
+                isDownloading ||
+                (!quickWaHd &&
+                  quickTargetMb === null &&
+                  quickEnhancePreset === 'none' &&
+                  quickUpscaleTarget === 'original')
+              }
               className="btn-primary mt-2 h-10 w-full text-sm"
             >
               {isEditDownloading
@@ -301,6 +315,7 @@ export function ResultCard({
                   }
                   outputResolution={downloadState.outputResolution}
                   outputBitrateKbps={downloadState.outputBitrateKbps}
+                  sourceResolution={downloadState.sourceResolution ?? resolutionTag}
                 />
               ) : null
             ) : downloadState.status === 'done' ? (

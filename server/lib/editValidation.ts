@@ -9,6 +9,8 @@ export type OverlayColor = 'white' | 'yellow' | 'black' | 'red';
 export type ColorPreset = 'normal' | 'vivid' | 'warm' | 'bw';
 export type EditOutputFormat = 'original' | '1080p' | '720p' | 'mp3' | 'gif' | 'webp';
 export type AudioFadeSeconds = 0 | 0.5 | 1;
+export type EnhancePreset = 'none' | 'natural' | 'vivid_sharp';
+export type UpscaleTarget = 'original' | '720p' | '1080p';
 
 export interface VideoEditOptions {
   startSeconds: number;
@@ -42,6 +44,10 @@ export interface VideoEditOptions {
   autoScale: boolean;
   /** Jangan downscale sama sekali (pertahankan resolusi asli). */
   keepOriginalResolution: boolean;
+  /** Preset enhance kejernihan (denoise + unsharp + eq). */
+  enhancePreset: EnhancePreset;
+  /** Target upscale resolusi berdasarkan sisi pendek. */
+  upscaleTarget: UpscaleTarget;
 }
 
 export interface ValidatedEditRequest {
@@ -68,6 +74,8 @@ const OUTPUT_FORMATS = new Set<EditOutputFormat>([
   'webp',
 ]);
 const AUDIO_FADES = new Set<AudioFadeSeconds>([0, 0.5, 1]);
+const ENHANCE_PRESETS = new Set<EnhancePreset>(['none', 'natural', 'vivid_sharp']);
+const UPSCALE_TARGETS = new Set<UpscaleTarget>(['original', '720p', '1080p']);
 const FORMAT_ID_PATTERN = /^[A-Za-z0-9_.+-]{1,80}$/;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -265,6 +273,16 @@ export function validateEditRequestBody(
     return { ok: false, error: 'Pengaturan resolusi asli tidak valid.' };
   }
 
+  const enhancePreset = raw.enhancePreset === undefined ? 'none' : raw.enhancePreset;
+  if (!ENHANCE_PRESETS.has(enhancePreset as EnhancePreset)) {
+    return { ok: false, error: 'Preset enhance tidak valid.' };
+  }
+
+  const upscaleTarget = raw.upscaleTarget === undefined ? 'original' : raw.upscaleTarget;
+  if (!UPSCALE_TARGETS.has(upscaleTarget as UpscaleTarget)) {
+    return { ok: false, error: 'Target upscale tidak valid.' };
+  }
+
   return {
     ok: true,
     data: {
@@ -298,6 +316,8 @@ export function validateEditRequestBody(
         waHdOptimize,
         autoScale,
         keepOriginalResolution,
+        enhancePreset: enhancePreset as EnhancePreset,
+        upscaleTarget: upscaleTarget as UpscaleTarget,
       },
     },
   };

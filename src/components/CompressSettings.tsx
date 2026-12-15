@@ -1,10 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
-import { estimateCompression, formatKbps, QUALITY_LABELS } from '../lib/compress';
+import {
+  computeSuggestedTargetMb,
+  estimateCompression,
+  formatKbps,
+  QUALITY_LABELS,
+} from '../lib/compress';
+import type { EnhancePreset, UpscaleTarget } from '../lib/types';
 
 interface CompressSettingsProps {
   targetSizeMb: number | null;
   waHdOptimize: boolean;
   keepOriginalResolution: boolean;
+  enhancePreset: EnhancePreset;
+  upscaleTarget: UpscaleTarget;
   durationSeconds: number;
   muted?: boolean;
   disabled?: boolean;
@@ -13,9 +21,25 @@ interface CompressSettingsProps {
     targetSizeMb?: number | null;
     waHdOptimize?: boolean;
     keepOriginalResolution?: boolean;
+    enhancePreset?: EnhancePreset;
+    upscaleTarget?: UpscaleTarget;
   }) => void;
   onUseStatusRatio?: () => void;
+  /** Aksi khusus tombol 1-Klik (default: sama dengan onUseStatusRatio). */
+  onApplyStatusWaPreset?: () => void;
 }
+
+const UPSCALE_OPTIONS: Array<{ value: UpscaleTarget; label: string; hint: string }> = [
+  { value: 'original', label: 'Asli', hint: 'Resolusi asli tanpa upscale' },
+  { value: '720p', label: 'Upscale 720p HD', hint: 'Sisi pendek 720px (portrait 720×1280)' },
+  { value: '1080p', label: 'Upscale 1080p Full HD', hint: 'Sisi pendek 1080px (portrait 1080×1920)' },
+];
+
+const ENHANCE_OPTIONS: Array<{ value: EnhancePreset; label: string; hint: string }> = [
+  { value: 'none', label: 'Normal (Asli)', hint: 'Tanpa denoise/penajaman' },
+  { value: 'natural', label: 'Natural HD', hint: 'Bersihkan noise + tajam natural + warna sedikit hidup' },
+  { value: 'vivid_sharp', label: 'Ultra Tajam', hint: 'Tajam maksimal + warna hidup untuk Status WA' },
+];
 
 const SIZE_PRESETS: Array<{ value: number | null; label: string }> = [
   { value: null, label: 'Asli' },
@@ -37,12 +61,15 @@ export function CompressSettings({
   targetSizeMb,
   waHdOptimize,
   keepOriginalResolution,
+  enhancePreset,
+  upscaleTarget,
   durationSeconds,
   muted = false,
   disabled = false,
   idPrefix,
   onChange,
   onUseStatusRatio,
+  onApplyStatusWaPreset,
 }: CompressSettingsProps) {
   const [customInput, setCustomInput] = useState(
     targetSizeMb !== null ? String(targetSizeMb) : '',
@@ -52,15 +79,47 @@ export function CompressSettings({
     setCustomInput(targetSizeMb !== null ? String(targetSizeMb) : '');
   }, [targetSizeMb]);
 
+  const enhanceActive = enhancePreset !== 'none' || upscaleTarget !== 'original';
+  const slowEnhanceNote =
+    durationSeconds > 60 && upscaleTarget === '1080p' && enhancePreset !== 'none';
+
   const estimate = useMemo(
     () =>
       estimateCompression(durationSeconds, targetSizeMb, {
         muted,
         waHdOptimize,
-        keepOriginalResolution,
+        // Mode Enhance/Upscale tidak di-downscale otomatis oleh server.
+        keepOriginalResolution: keepOriginalResolution || enhanceActive,
       }),
-    [durationSeconds, targetSizeMb, muted, waHdOptimize, keepOriginalResolution],
+    [durationSeconds, targetSizeMb, muted, waHdOptimize, keepOriginalResolution, enhanceActive],
   );
+
+  // Peringatan bila target MB terlalu kecil untuk resolusi upscale yang dipilih.
+  const upscaleMinKbps =
+    upscaleTarget === '1080p' ? 2500 : upscaleTarget === '720p' ? 1200 : null;
+  const upscaleTooSmall =
+    enhanceActive &&
+    upscaleMinKbps !== null &&
+    estimate !== null &&
+    targetSizeMb !== null &&
+    estimate.videoKbps < upscaleMinKbps;
+  const upscaleSuggestedMb = upscaleTooSmall
+    ? Math.max(
+        computeSuggestedTargetMb(durationSeconds, upscaleMinKbps, estimate!.audioKbps),
+        Math.ceil((targetSizeMb! + 0.1) * 10) / 10,
+      )
+    : null;
+
+  const applyStatusWaPreset = () => {
+    onChange({
+      upscaleTarget: '1080p',
+      enhancePreset: 'natural',
+      waHdOptimize: true,
+      targetSizeMb: 15,
+    });
+    if (onApplyStatusWaPreset) onApplyStatusWaPreset();
+    else onUseStatusRatio?.();
+  };
 
   const handleCustomChange = (value: string) => {
     setCustomInput(value);
@@ -108,6 +167,82 @@ export function CompressSettings({
           (setajam mungkin).
         </span>
       </label>
+
+      <div className="space-y-2 rounded-md border border-[var(--border)] bg-[var(--surface)] p-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs font-semibold text-[var(--text-primary)]">
+            Enhance HD &amp; Resolusi (Status WA)
+          </p>
+          <button
+            type="button"
+            onClick={applyStatusWaPreset}
+            disabled={disabled}
+            className="btn-primary h-7 whitespace-nowrap px-2 text-[11px]"
+            title="Setel otomatis: Upscale 1080p, Natural HD, WhatsApp HD Optimal, target 15 MB"
+          >
+            1-Klik Siap Status WA HD
+          </button>
+        </div>
+
+        <div>
+          <span className="mb-1 block text-[11px] font-semibold text-[var(--text-secondary)]">
+            Resolusi Output
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {UPSCALE_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                disabled={disabled}
+                title={option.hint}
+                onClick={() => onChange({ upscaleTarget: option.value })}
+                className={`h-7 rounded-md border px-2 text-[11px] font-medium transition-colors ${
+                  upscaleTarget === option.value
+                    ? 'border-[var(--accent)] text-[var(--accent)]'
+                    : 'border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <span className="mb-1 block text-[11px] font-semibold text-[var(--text-secondary)]">
+            Enhance Kejernihan
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {ENHANCE_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                disabled={disabled}
+                title={option.hint}
+                onClick={() => onChange({ enhancePreset: option.value })}
+                className={`h-7 rounded-md border px-2 text-[11px] font-medium transition-colors ${
+                  enhancePreset === option.value
+                    ? 'border-[var(--accent)] text-[var(--accent)]'
+                    : 'border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <p className="mt-1 text-[10px] leading-4 text-[var(--text-secondary)]">
+            Natural HD &amp; Ultra Tajam menjalankan denoise ringan, upscale lanczos, penajaman,
+            dan penguat warna; nilai kontras/saturasi editor tetap digabung.
+          </p>
+        </div>
+
+        {slowEnhanceNote ? (
+          <p className="text-[11px] leading-4 text-[var(--warning)]">
+            Video di atas 1 menit dengan Enhance 1080p membutuhkan waktu proses lebih lama. Untuk
+            Status WA disarankan klip 15–60 detik.
+          </p>
+        ) : null}
+      </div>
 
       <div>
         <span className="mb-1 block text-xs font-semibold text-[var(--text-secondary)]">
@@ -166,15 +301,28 @@ export function CompressSettings({
                 {QUALITY_LABELS[estimate.level]}
               </span>
             </p>
-            {estimate.resolutionCap !== null && targetSizeMb !== null ? (
+            {keepOriginalResolution ? (
+              <p className="text-[var(--text-secondary)]">
+                Resolusi asli dipertahankan (tanpa downscale) — bisa terlihat pecah bila bitrate
+                rendah.
+              </p>
+            ) : enhanceActive ? (
+              <p className="text-[var(--text-secondary)]">
+                Mode Enhance aktif: resolusi mengikuti pilihan Upscale (
+                {upscaleTarget === 'original' ? 'Asli' : upscaleTarget}) dan tidak diturunkan
+                otomatis oleh bitrate.
+              </p>
+            ) : estimate.resolutionCap !== null && targetSizeMb !== null ? (
               <p className="text-[var(--text-secondary)]">
                 Resolusi otomatis: maksimal {estimate.resolutionCap}p (scaling lanczos) agar tetap
                 tajam.
               </p>
-            ) : keepOriginalResolution ? (
-              <p className="text-[var(--text-secondary)]">
-                Resolusi asli dipertahankan (tanpa downscale) — bisa terlihat pecah bila bitrate
-                rendah.
+            ) : null}
+            {upscaleTooSmall && upscaleSuggestedMb !== null ? (
+              <p className="font-medium text-[var(--danger)]">
+                Target {targetSizeMb} MB terlalu kecil untuk {upscaleTarget} (perkiraan{' '}
+                {formatKbps(estimate.videoKbps)}). Hasil upscale bisa terlihat pecah — naikkan target
+                ke {upscaleSuggestedMb} MB atau pilih Auto HD (kosongkan target).
               </p>
             ) : null}
             {estimate.warning ? (

@@ -27,6 +27,18 @@ export const QUALITY_LABELS: Record<QualityLevel, string> = {
  * (margin container 7%, durasi efektif setelah trim/speed) agar angka di UI
  * tidak menyesatkan. Mengembalikan null bila target kosong atau durasi belum diketahui.
  */
+/** Target MB minimum agar bitrate video mencapai `targetVideoKbps` (margin 7% sama dengan backend). */
+export function computeSuggestedTargetMb(
+  durationSeconds: number,
+  targetVideoKbps: number,
+  audioKbps: number,
+): number {
+  const duration = Math.max(0.1, durationSeconds);
+  const rawMb =
+    ((targetVideoKbps + audioKbps) * 1000 * duration) / (8 * 0.93 * 1024 * 1024);
+  return Math.max(1, Math.ceil(rawMb * 10) / 10);
+}
+
 export function estimateCompression(
   durationSeconds: number,
   targetSizeMb: number | null,
@@ -62,9 +74,10 @@ export function estimateCompression(
   if (videoKbps < 600) {
     // Target agar videoKbps >= 1500 (audio di atas 1000 kbps total = 160 kbps atau mute).
     const targetAudioKbps = options.muted ? 0 : 160;
-    const neededTotalKbps = 1500 + targetAudioKbps;
-    const rawMb = (neededTotalKbps * 1000 * duration) / (8 * 0.93 * 1024 * 1024);
-    suggestedMb = Math.max(Math.ceil(rawMb * 10) / 10, Math.ceil((targetSizeMb + 0.1) * 10) / 10);
+    suggestedMb = Math.max(
+      computeSuggestedTargetMb(duration, 1500, targetAudioKbps),
+      Math.ceil((targetSizeMb + 0.1) * 10) / 10,
+    );
     warning = `Bitrate terlalu rendah untuk durasi ini, video berisiko burik! Naikkan target MB minimal ke ${suggestedMb} MB atau potong durasinya.`;
   }
 
@@ -92,13 +105,22 @@ export function formatKbps(kbps: number): string {
   return `${Math.round(kbps)} kbps`;
 }
 
+/** Label resolusi yang ramah untuk kartu hasil, mis. "1080p" -> "1080p Full HD". */
+export function formatResolutionDisplay(label: string | undefined): string | null {
+  if (!label || label === '-') return null;
+  if (label === '1080p') return '1080p Full HD';
+  if (label === '720p') return '720p HD';
+  return label;
+}
+
 /**
  * Bangun opsi edit default untuk kompres cepat dari kartu hasil / upload lokal.
  */
 export function createCompressEdits(
   result: MediaInspectResult,
   _formatId: string | undefined,
-  overrides: Pick<VideoEditOptions, 'targetSizeMb' | 'waHdOptimize' | 'keepOriginalResolution'>,
+  overrides: Pick<VideoEditOptions, 'targetSizeMb' | 'waHdOptimize' | 'keepOriginalResolution'> &
+    Partial<Pick<VideoEditOptions, 'enhancePreset' | 'upscaleTarget'>>,
 ): VideoEditOptions {
   const duration = Math.max(1, Math.round(result.durationSeconds || 60));
   return {
@@ -129,6 +151,8 @@ export function createCompressEdits(
     waHdOptimize: overrides.waHdOptimize,
     autoScale: !overrides.keepOriginalResolution,
     keepOriginalResolution: overrides.keepOriginalResolution,
+    enhancePreset: overrides.enhancePreset ?? 'none',
+    upscaleTarget: overrides.upscaleTarget ?? 'original',
   };
 }
 

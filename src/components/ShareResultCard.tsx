@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { formatKbps } from '../lib/compress';
+import { formatKbps, formatResolutionDisplay } from '../lib/compress';
 import { formatBytes } from '../lib/format';
 
 interface ShareResultCardProps {
@@ -13,6 +13,8 @@ interface ShareResultCardProps {
   outputResolution?: string;
   /** Bitrate aktual hasil encode (kbps) dari server. */
   outputBitrateKbps?: number;
+  /** Label resolusi sumber sebelum diproses, mis. "480p". */
+  sourceResolution?: string;
 }
 
 export function ShareResultCard({
@@ -23,7 +25,9 @@ export function ShareResultCard({
   originalSizeBytes,
   outputResolution,
   outputBitrateKbps,
+  sourceResolution,
 }: ShareResultCardProps) {
+  const outputResolutionLabel = formatResolutionDisplay(outputResolution) ?? outputResolution;
   const [notice, setNotice] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
 
@@ -100,12 +104,16 @@ export function ShareResultCard({
             : ''}
         </p>
       ) : null}
-      {(outputResolution && outputResolution !== '-') || outputBitrateKbps ? (
+      {(outputResolutionLabel && outputResolutionLabel !== '-') || outputBitrateKbps ? (
         <p className="mono mt-0.5 text-[11px] leading-4 text-[var(--text-secondary)]">
           Resolusi &amp; Bitrate akhir:{' '}
           <span className="font-semibold text-[var(--text-primary)]">
             {[
-              outputResolution && outputResolution !== '-' ? outputResolution : null,
+              outputResolutionLabel && outputResolutionLabel !== '-'
+                ? sourceResolution
+                  ? `${sourceResolution} → ${outputResolutionLabel}`
+                  : `Sesudah: ${outputResolutionLabel}`
+                : null,
               outputBitrateKbps ? formatKbps(outputBitrateKbps) : null,
             ]
               .filter(Boolean)

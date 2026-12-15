@@ -26,6 +26,7 @@ interface OutputMeta {
   actualBitrateKbps: number;
   outputResolution: string;
   outputSizeBytes: number;
+  sourceResolution: string;
 }
 
 interface EditJob {
@@ -91,6 +92,7 @@ function setOutputMetaHeaders(res: import('express').Response, meta?: OutputMeta
   res.setHeader('X-Output-Bitrate-Kbps', String(meta.actualBitrateKbps));
   res.setHeader('X-Output-Resolution', meta.outputResolution);
   res.setHeader('X-Output-Size-Bytes', String(meta.outputSizeBytes));
+  res.setHeader('X-Source-Resolution', meta.sourceResolution);
 }
 
 function outputFileExtension(outputFormat: VideoEditOptions['outputFormat']): string {
@@ -171,6 +173,7 @@ async function runEditPipeline(options: {
       actualBitrateKbps: processed.actualBitrateKbps,
       outputResolution: processed.outputResolution,
       outputSizeBytes: processed.outputSizeBytes,
+      sourceResolution: processed.sourceResolution,
     };
     return { directory, outputPath, filename, contentType, outputMeta };
   } catch (error) {

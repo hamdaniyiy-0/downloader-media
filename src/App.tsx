@@ -396,6 +396,7 @@ export default function App() {
         fileSizeBytes: fetched.blob.size,
         outputBitrateKbps: fetched.meta.actualBitrateKbps,
         outputResolution: fetched.meta.outputResolution,
+        sourceResolution: fetched.meta.sourceResolution,
         originalSizeBytes,
       });
     } catch (downloadError) {

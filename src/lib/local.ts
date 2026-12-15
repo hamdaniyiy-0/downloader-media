@@ -18,6 +18,7 @@ export interface LocalOutputMeta {
   actualBitrateKbps?: number;
   outputResolution?: string;
   outputSizeBytes?: number;
+  sourceResolution?: string;
 }
 
 export interface LocalProcessResult {
@@ -30,10 +31,12 @@ function parseMetaHeaders(getHeader: (name: string) => string | null): LocalOutp
   const bitrate = Number(getHeader('x-output-bitrate-kbps') || 0);
   const size = Number(getHeader('x-output-size-bytes') || 0);
   const resolution = getHeader('x-output-resolution') || undefined;
+  const sourceResolution = getHeader('x-source-resolution') || undefined;
   const meta: LocalOutputMeta = {};
   if (Number.isFinite(bitrate) && bitrate > 0) meta.actualBitrateKbps = bitrate;
   if (resolution && resolution !== '-') meta.outputResolution = resolution;
   if (Number.isFinite(size) && size > 0) meta.outputSizeBytes = size;
+  if (sourceResolution && sourceResolution !== '-') meta.sourceResolution = sourceResolution;
   return meta;
 }
 

@@ -240,6 +240,70 @@ export interface BuildFfmpegOptions {
   passLogFile?: string;
 }
 
+function evenFloor(value: number): number {
+  return Math.max(2, Math.floor(value / 2) * 2);
+}
+
+function evenRound(value: number): number {
+  return Math.max(2, Math.round(value / 2) * 2);
+}
+
+/**
+ * Hitung dimensi target upscale (selalu genap). Sisi pendek dinaikkan ke 720/1080
+ * hanya jika sumber lebih kecil; jika sudah >= target, resolusi tidak diturunkan.
+ * Untuk hasil crop editor, dimensi dasar diambil dari ukuran crop.
+ */
+function computeUpscaleDimensions(
+  edits: VideoEditOptions,
+  probe: MediaProbe | null | undefined,
+  aspectDims: { width: number; height: number } | null,
+): { width: number; height: number } | null {
+  // Hasil crop/aspect editor: dimensi dasar mengikuti preset rasio, lalu diskalakan ke
+  // target upscale yang dipilih (9:16 -> 720x1280 / 1080x1920, 16:9 -> 1280x720 / 1920x1080).
+  if (aspectDims) {
+    if (edits.upscaleTarget === 'original') {
+      return { width: evenFloor(aspectDims.width), height: evenFloor(aspectDims.height) };
+    }
+    const targetShort = edits.upscaleTarget === '1080p' ? 1080 : 720;
+    if (aspectDims.width === aspectDims.height) {
+      return { width: targetShort, height: targetShort };
+    }
+    const longSide = evenRound((targetShort * 16) / 9);
+    return aspectDims.width > aspectDims.height
+      ? { width: longSide, height: targetShort }
+      : { width: targetShort, height: longSide };
+  }
+
+  let w = probe?.width ?? 0;
+  let h = probe?.height ?? 0;
+  if (edits.rotation === 90 || edits.rotation === 270) {
+    const tmp = w;
+    w = h;
+    h = tmp;
+  }
+  if (w <= 0 || h <= 0) return null;
+  if (edits.upscaleTarget === 'original') {
+    return { width: evenFloor(w), height: evenFloor(h) };
+  }
+
+  const targetShort = edits.upscaleTarget === '1080p' ? 1080 : 720;
+  const shortSide = Math.min(w, h);
+  const longSide = Math.max(w, h);
+  if (shortSide >= targetShort) {
+    // Sumber sudah >= target: jangan diturunkan resolusinya.
+    return { width: evenFloor(w), height: evenFloor(h) };
+  }
+
+  const aspect = longSide / shortSide;
+  const isStandardWide = Math.abs(aspect - 16 / 9) / (16 / 9) <= 0.03;
+  const scaledLong = isStandardWide
+    ? evenRound((targetShort * 16) / 9)
+    : evenRound(longSide * (targetShort / shortSide));
+  return w >= h
+    ? { width: scaledLong, height: targetShort }
+    : { width: targetShort, height: scaledLong };
+}
+
 export function buildFfmpegArgs(
   inputPath: string,
   outputPath: string,
@@ -254,8 +318,46 @@ export function buildFfmpegArgs(
   const outputDuration = Math.max(0.1, Number((inputDuration / edits.speed).toFixed(3)));
 
   const budget = isAnimatedExport ? null : computeCompressionBudget(edits, outputDuration);
-  const heightCap = isAnimatedExport ? null : resolveHeightCap(edits, budget);
+  const enhanceActive = edits.enhancePreset !== 'none' || edits.upscaleTarget !== 'original';
+  // Saat mode Enhance/Upscale aktif, resolusi mengikuti pilihan user (tidak di-downscale
+  // balik oleh auto-scale bitrate).
+  const heightCap =
+    isAnimatedExport || enhanceActive ? null : resolveHeightCap(edits, budget);
   const capFilters: string[] = heightCap ? [buildShortSideCapFilter(heightCap)] : [];
+
+  const aspectDims =
+    edits.aspectRatio !== 'original'
+      ? resolveAspectDimensions(edits.aspectRatio, edits.outputFormat)
+      : null;
+  const enhanceTarget =
+    enhanceActive && !isAnimatedExport
+      ? computeUpscaleDimensions(edits, options.probe, aspectDims)
+      : null;
+
+  const enhanceEqContrast =
+    edits.enhancePreset === 'vivid_sharp' ? 1.07 : edits.enhancePreset === 'natural' ? 1.04 : 1;
+  const enhanceEqSaturation =
+    edits.enhancePreset === 'vivid_sharp' ? 1.14 : edits.enhancePreset === 'natural' ? 1.08 : 1;
+  const unsharpFilter =
+    edits.enhancePreset === 'natural'
+      ? 'unsharp=5:5:0.75:3:3:0.2'
+      : edits.enhancePreset === 'vivid_sharp'
+        ? 'unsharp=5:5:1.15:3:3:0.35'
+        : null;
+
+  // Urutan: denoise -> upscale lanczos + setsar -> (unsharp) -> eq gabungan di postFilters.
+  const enhanceFilters: string[] = [];
+  if (enhanceActive && !isAnimatedExport) {
+    if (edits.enhancePreset !== 'none') enhanceFilters.push('hqdn3d=1.5:1.5:4:4');
+    if (enhanceTarget) {
+      enhanceFilters.push(`scale=${enhanceTarget.width}:${enhanceTarget.height}:flags=lanczos`);
+    }
+    enhanceFilters.push('setsar=1');
+    if (unsharpFilter) enhanceFilters.push(unsharpFilter);
+  }
+
+  const highQualityMode =
+    !isAnimatedExport && (edits.waHdOptimize || enhanceActive || budget !== null);
 
   // Preset medium untuk ketajaman; fast hanya untuk video panjang (> 120 dtk) agar tidak timeout.
   const x264Preset = budget && outputDuration > 120 ? 'fast' : 'medium';
@@ -308,9 +410,11 @@ export function buildFfmpegArgs(
   const postFilters: string[] = [];
 
   const brightnessVal = Number((edits.brightness / 100).toFixed(2));
-  const contrastVal = Number((edits.contrast / 100).toFixed(2));
-  const saturationVal =
-    edits.colorPreset === 'bw' ? 0 : Number((edits.saturation / 100).toFixed(2));
+  // Gabungkan pengaturan contrast/saturation user dengan penguat warna preset enhance.
+  const contrastVal = Number(((edits.contrast / 100) * enhanceEqContrast).toFixed(3));
+  const saturationVal = Number(
+    ((edits.colorPreset === 'bw' ? 0 : edits.saturation / 100) * enhanceEqSaturation).toFixed(3),
+  );
 
   if (brightnessVal !== 0 || contrastVal !== 1 || saturationVal !== 1) {
     postFilters.push(
@@ -347,6 +451,7 @@ export function buildFfmpegArgs(
         ...preFilters,
         `scale=${width}:${height}:force_original_aspect_ratio=increase:flags=lanczos`,
         `crop=${width}:${height}:(iw-${width})*${focusRatio}:(ih-${height})*${focusRatio}`,
+        ...enhanceFilters,
         ...postFilters,
         ...capFilters,
       ];
@@ -356,6 +461,7 @@ export function buildFfmpegArgs(
         ...preFilters,
         `scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=lanczos`,
         `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
+        ...enhanceFilters,
         ...postFilters,
         ...capFilters,
       ];
@@ -363,7 +469,7 @@ export function buildFfmpegArgs(
     } else {
       const preChain = preFilters.length > 0 ? `[0:v]${preFilters.join(',')}[vpre];` : '';
       const sourceLabel = preFilters.length > 0 ? '[vpre]' : '[0:v]';
-      const postChainFilters = [...postFilters, ...capFilters];
+      const postChainFilters = [...enhanceFilters, ...postFilters, ...capFilters];
       const postChain = postChainFilters.length > 0 ? `,${postChainFilters.join(',')}` : '';
       filterComplex =
         `${preChain}${sourceLabel}split=2[fg][bg];` +
@@ -378,7 +484,14 @@ export function buildFfmpegArgs(
     } else if (edits.outputFormat === '720p') {
       scaleCap.push(buildShortSideCapFilter(720));
     }
-    const chain = [...preFilters, ...scaleCap, ...postFilters, ...capFilters, 'scale=trunc(iw/2)*2:trunc(ih/2)*2'];
+    const chain = [
+      ...preFilters,
+      ...scaleCap,
+      ...enhanceFilters,
+      ...postFilters,
+      ...capFilters,
+      'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+    ];
     filterComplex = `[0:v]${chain.join(',')}[vout]`;
   }
 
@@ -429,7 +542,7 @@ export function buildFfmpegArgs(
       '0',
       outputPath,
     );
-  } else if (edits.waHdOptimize || budget) {
+  } else if (highQualityMode) {
     args.push(
       '-c:v',
       'libx264',
@@ -459,9 +572,12 @@ export function buildFfmpegArgs(
         args.push('-pass', String(pass), '-passlogfile', options.passLogFile);
       }
     } else {
-      // Mode WhatsApp HD tanpa target MB: CRF rendah agar setajam mungkin.
+      // Tanpa target MB: CRF rendah agar setajam mungkin. Mode Enhance memakai cap
+      // 5000k/10000k yang aman untuk Status WhatsApp; mode WA HD biasa 6000k/12000k.
       const crf = outputDuration > 90 ? '19' : '18';
-      args.push('-crf', crf, '-maxrate', '6000k', '-bufsize', '12000k');
+      const maxrate = enhanceActive ? '5000k' : '6000k';
+      const bufsize = enhanceActive ? '10000k' : '12000k';
+      args.push('-crf', crf, '-maxrate', maxrate, '-bufsize', bufsize);
     }
     args.push('-threads', '2');
     if (pass === 1) {
@@ -686,6 +802,8 @@ export interface ProcessedVideoResult {
   outputResolution: string;
   outputWidth: number;
   outputHeight: number;
+  /** Label resolusi sumber sebelum diproses, mis. "480p". */
+  sourceResolution: string;
   effectiveDurationSec: number;
 }
 
@@ -931,6 +1049,7 @@ export async function processEditedVideo(options: {
       outputResolution: formatResolutionLabel(outputProbe.width, outputProbe.height),
       outputWidth: outputProbe.width,
       outputHeight: outputProbe.height,
+      sourceResolution: formatResolutionLabel(probe.width, probe.height),
       effectiveDurationSec,
     };
   } finally {
