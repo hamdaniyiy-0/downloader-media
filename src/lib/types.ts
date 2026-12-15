@@ -96,6 +96,10 @@ export interface DownloadUiState {
   downloadUrl?: string;
   filename?: string;
   manualSaveRequired?: boolean;
+  /** File hasil export (untuk navigator.share) bila mode edited. */
+  shareFile?: File;
+  /** Ukuran byte file hasil, untuk label kartu selesai. */
+  fileSizeBytes?: number;
 }
 
 export type AspectRatioPreset = 'original' | '9:16' | '1:1' | '16:9';
@@ -134,4 +138,7 @@ export interface VideoEditOptions {
   overlayColor: OverlayColor;
   overlayBg: boolean;
   outputFormat: EditOutputFormat;
+  targetSizeMb: number | null;
+  waHdOptimize: boolean;
+  autoScale: boolean;
 }

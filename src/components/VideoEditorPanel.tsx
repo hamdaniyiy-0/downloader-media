@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getApiUrl } from '../lib/api';
 import { DownloadError, requestFrameDownload } from '../lib/download';
+import { CompressSettings } from './CompressSettings';
 import type {
   AspectRatioPreset,
   AudioFadeSeconds,
@@ -96,6 +97,9 @@ function createDefaultEdits(durationSeconds: number): VideoEditOptions {
     overlayColor: 'white',
     overlayBg: true,
     outputFormat: 'original',
+    targetSizeMb: null,
+    waHdOptimize: false,
+    autoScale: true,
   };
 }
 
@@ -1250,6 +1254,23 @@ export function VideoEditorPanel({
                 Latar Kotak
               </label>
             </div>
+          </div>
+
+          {/* Kompres & Optimasi WhatsApp */}
+          <div className="border-t border-[var(--border)] pt-3">
+            <CompressSettings
+              idPrefix="editor"
+              targetSizeMb={edits.targetSizeMb}
+              waHdOptimize={edits.waHdOptimize}
+              autoScale={edits.autoScale}
+              durationSeconds={estimatedOutputDuration}
+              muted={edits.muted || edits.volumePercent === 0}
+              disabled={isBusy}
+              onChange={(patch) => setEdits((prev) => ({ ...prev, ...patch }))}
+              onUseStatusRatio={() =>
+                setEdits((prev) => ({ ...prev, aspectRatio: '9:16', fitMode: 'fill' }))
+              }
+            />
           </div>
 
           {/* Format Output & Tombol Terapkan & Unduh / Batalkan */}

@@ -10,10 +10,12 @@ import { BACKEND_UNREACHABLE_MESSAGE, getApiUrl, isBackendUnreachableMessage } f
 import {
   buildDirectDownloadUrl,
   DownloadError,
+  fetchEditedFileBlob,
   requestEditedDownload,
   requestMusicMp3Download,
   triggerDirectDownload,
 } from './lib/download';
+import { compressionSummary } from './lib/compress';
 import { formatBytes, sanitizeFilename } from './lib/format';
 import { extractUrlsFromText, isCollectionUrl } from './lib/url';
 import { fetchPlaylist } from './lib/playlist';
@@ -104,6 +106,7 @@ export default function App() {
   const editorOpenRef = useRef(false);
   const editAbortControllerRef = useRef<AbortController | null>(null);
   const musicObjectUrlRef = useRef<string | null>(null);
+  const editedObjectUrlRef = useRef<string | null>(null);
   const lastAttempt = useRef<LastAttempt | null>(null);
   const shareHandled = useRef(false);
 
@@ -111,6 +114,9 @@ export default function App() {
     return () => {
       if (musicObjectUrlRef.current) {
         URL.revokeObjectURL(musicObjectUrlRef.current);
+      }
+      if (editedObjectUrlRef.current) {
+        URL.revokeObjectURL(editedObjectUrlRef.current);
       }
     };
   }, []);
@@ -325,7 +331,28 @@ export default function App() {
           );
         },
       });
-      const triggered = triggerDirectDownload(ready.downloadUrl, ready.filename);
+      const fetched = await fetchEditedFileBlob({
+        url: ready.downloadUrl,
+        filename: ready.filename,
+        signal: controller.signal,
+        onProgress: (percent) => {
+          setDownloadState((prev) =>
+            prev.status === 'downloading' && prev.mode === 'edited'
+              ? { ...prev, stage: 'downloading', progress: percent }
+              : prev,
+          );
+        },
+      });
+
+      const mimeType = fetched.blob.type || 'video/mp4';
+      const resultFile = new File([fetched.blob], ready.filename, { type: mimeType });
+
+      if (editedObjectUrlRef.current) {
+        URL.revokeObjectURL(editedObjectUrlRef.current);
+      }
+      const objectUrl = URL.createObjectURL(fetched.blob);
+      editedObjectUrlRef.current = objectUrl;
+
       const editedLabel =
         edits.outputFormat === 'mp3'
           ? '320kbps MP3 (Edited)'
@@ -336,6 +363,7 @@ export default function App() {
               : edits.outputFormat === 'original'
                 ? `${formatLabel} (Edited)`
                 : `${edits.outputFormat} MP4 (Edited)`;
+      const compressTag = compressionSummary(edits.targetSizeMb, edits.waHdOptimize);
       addHistory(
         createHistoryItem({
           sourceUrl: source.sourceUrl,
@@ -343,16 +371,18 @@ export default function App() {
           title: source.title,
           author: source.author,
           thumbnailUrl: source.thumbnailUrl,
-          formatLabel: editedLabel,
-          fileSizeLabel: '-',
+          formatLabel: compressTag ? `${editedLabel} · ${compressTag}` : editedLabel,
+          fileSizeLabel: formatBytes(fetched.blob.size),
         }),
       );
       setDownloadState({
         status: 'done',
         mode: 'edited',
-        downloadUrl: ready.downloadUrl,
+        downloadUrl: objectUrl,
         filename: ready.filename,
-        manualSaveRequired: !triggered,
+        manualSaveRequired: true,
+        shareFile: resultFile,
+        fileSizeBytes: fetched.blob.size,
       });
     } catch (downloadError) {
       if (downloadError instanceof DownloadError && downloadError.status === 499) {

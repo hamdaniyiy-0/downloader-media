@@ -25,6 +25,13 @@ tanpa gradien neon atau elemen dekoratif berlebihan.
   dan `--remote-components ejs:npm` bila didukung versi yt-dlp.
 - Cookies hanya dikirim untuk client YouTube `default`/`web`/`mweb`/`tv`; client
   `android`/`ios`/`android_vr` berjalan tanpa cookies.
+- `Dockerfile` memakai `node:22-bookworm-slim` dan memasang plugin +
+  server `bgutil-ytdlp-pot-provider`; `scripts/start-container.sh` menyalakan
+  server POT di `127.0.0.1:4416` sebelum `npm start` agar PO Token tersedia
+  otomatis untuk setiap panggilan yt-dlp.
+- `YTDLP_PROXY` opsional diteruskan sebagai `--proxy`; `BGUTIL_POT_PORT` mengatur
+  port server POT. Log startup menampilkan jumlah baris cookies dan status
+  domain `youtube.com` tanpa pernah mencetak isi cookie.
 - Selector audio `ba/b`; video `bv*+ba/b` dengan fallback otomatis ke selector
   generik bila format eksplisit hasil inspeksi sudah tidak tersedia.
 - Detail teknis yt-dlp hanya ditulis ke `console.error` (Deploy Logs); UI hanya
@@ -83,6 +90,25 @@ tanpa gradien neon atau elemen dekoratif berlebihan.
 - Tombol outline "Unduh Cover HD", "Salin Caption", "Unduh Subtitle (.srt)".
 - Status umpan balik singkat (berhasil disalin / subtitle tidak tersedia).
 - Field caption ditampilkan ringkas (line-clamp) tanpa merusak tata letak.
+
+## FASE 4 — Kompres Ukuran Bebas & Optimasi WhatsApp HD (Selesai)
+
+### Backend (`editValidation.ts`, `ffmpegEdit.ts`)
+- Parameter edit baru: `targetSizeMb` (bebas, minimal 1 MB), `waHdOptimize`, `autoScale`.
+- Anggaran bitrate dihitung dari durasi efektif (trim + speed): margin 7%,
+  audio 96/128/160 kbps (0 saat mute), video `max(120, total - audio)`, lalu
+  `-b:v`, `-maxrate 1.15x`, `-bufsize 2x`, `-threads 2`.
+- Auto-scale ke 720p/480p bila bitrate video < 450k/< 250k; bisa dimatikan.
+- Mode WhatsApp: H.264 High@4.1, `yuv420p`, `+faststart`, 30fps, AAC 160k/44.1kHz,
+  maksimal 1080p, CRF 21 bila tanpa target ukuran.
+
+### Frontend (`CompressSettings.tsx`, `ShareResultCard.tsx`, editor & kartu hasil)
+- Panel "Kompres & Optimasi WhatsApp" di editor dan opsi unduh cepat: preset
+  10/15/25/50/100 MB + input bebas, estimasi bitrate/kualitas real-time,
+  tombol "Format Status WA (9:16)".
+- Setelah proses selesai file diambil sebagai Blob dengan progress, lalu kartu
+  hasil menyediakan "Bagikan ke WhatsApp / Status WA" (`navigator.share` + file,
+  fallback unduh) dan "Simpan ke Perangkat" plus tips ikon HD WhatsApp.
 
 ## Aturan lintas fase
 

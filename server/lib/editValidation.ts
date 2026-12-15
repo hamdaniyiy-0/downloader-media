@@ -34,6 +34,12 @@ export interface VideoEditOptions {
   overlayColor: OverlayColor;
   overlayBg: boolean;
   outputFormat: EditOutputFormat;
+  /** Target ukuran akhir dalam MB; null = tanpa batas. */
+  targetSizeMb: number | null;
+  /** Optimasi kompatibilitas WhatsApp HD (H.264 High@4.1, AAC, 30fps). */
+  waHdOptimize: boolean;
+  /** Turunkan resolusi otomatis bila bitrate target terlalu rendah. */
+  autoScale: boolean;
 }
 
 export interface ValidatedEditRequest {
@@ -225,6 +231,32 @@ export function validateEditRequestBody(
     return { ok: false, error: 'Format output tidak valid.' };
   }
 
+  // Target ukuran bebas (MB). Tidak ada batas maksimal artifisial; hanya
+  // angka positif yang masuk akal agar ffmpeg tidak diminta nilai mustahil.
+  let targetSizeMb: number | null = null;
+  if (raw.targetSizeMb !== undefined && raw.targetSizeMb !== null && raw.targetSizeMb !== '') {
+    if (
+      typeof raw.targetSizeMb !== 'number' ||
+      !Number.isFinite(raw.targetSizeMb) ||
+      raw.targetSizeMb < 1
+    ) {
+      return { ok: false, error: 'Target ukuran file minimal 1 MB.' };
+    }
+    targetSizeMb = Math.round(raw.targetSizeMb * 10) / 10;
+  } else if (raw.targetSizeMb === '' || raw.targetSizeMb === null) {
+    targetSizeMb = null;
+  }
+
+  const waHdOptimize = raw.waHdOptimize === undefined ? false : raw.waHdOptimize;
+  if (typeof waHdOptimize !== 'boolean') {
+    return { ok: false, error: 'Pengaturan optimasi WhatsApp tidak valid.' };
+  }
+
+  const autoScale = raw.autoScale === undefined ? true : raw.autoScale;
+  if (typeof autoScale !== 'boolean') {
+    return { ok: false, error: 'Pengaturan auto-scale tidak valid.' };
+  }
+
   return {
     ok: true,
     data: {
@@ -254,6 +286,9 @@ export function validateEditRequestBody(
         overlayColor: overlayColor as OverlayColor,
         overlayBg,
         outputFormat: outputFormat as EditOutputFormat,
+        targetSizeMb,
+        waHdOptimize,
+        autoScale,
       },
     },
   };

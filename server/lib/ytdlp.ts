@@ -46,16 +46,30 @@ function getCookiesFile(): Promise<string | null> {
       }
       if (!decoded.includes('Netscape HTTP Cookie File')) {
         console.warn(
-          '[yt-dlp] Peringatan: YTDLP_COOKIES_B64 tidak terlihat seperti cookies.txt format Netscape.',
+          '[yt-dlp] Peringatan: cookies yang di-decode tidak terlihat seperti format Netscape cookies.txt.',
         );
       }
+
+      // Log diagnostik aman: jumlah baris cookie + domain penting saja.
+      // Jangan pernah mencetak nilai cookie/token.
+      const cookieLines = decoded
+        .split(/\r?\n/)
+        .filter((line) => {
+          const trimmed = line.trim();
+          return trimmed.length > 0 && !trimmed.startsWith('#');
+        }).length;
+      const hasYoutubeDomain = /(^|\s|\.)youtube\.com(\s|$)/im.test(decoded);
+      console.log(
+        `[cek] Cookies YTDLP_COOKIES_B64 aktif (${cookieLines} baris, youtube.com: ${
+          hasYoutubeDomain ? 'ya' : 'tidak'
+        })`,
+      );
 
       // Railway/Linux memakai /tmp; Windows memakai direktori temp OS.
       const directory = process.platform === 'win32' ? os.tmpdir() : '/tmp';
       await mkdir(directory, { recursive: true });
       const cookiesPath = path.join(directory, COOKIES_FILENAME);
       await writeFile(cookiesPath, decoded, { mode: 0o600 });
-      console.log(`[yt-dlp] Cookies dari YTDLP_COOKIES_B64 dimuat: ${cookiesPath}`);
       return cookiesPath;
     } catch (error) {
       console.error('[yt-dlp] Gagal menyiapkan YTDLP_COOKIES_B64:', error);
@@ -151,7 +165,21 @@ async function commonYtdlpArgs(
   if (platform === 'youtube' || platform === 'youtube-music') {
     const client = options.playerClient ?? YOUTUBE_PLAYER_CLIENTS[0];
     args.push('--extractor-args', `youtube:player_client=${client}`);
+
+    // Server PO Token bgutil (dijalankan entrypoint container). Menentukan
+    // base_url eksplisit membuat plugin tetap benar bila port diubah.
+    const potPort = process.env.BGUTIL_POT_PORT?.trim() || '4416';
+    args.push(
+      '--extractor-args',
+      `youtubepot-bgutilhttp:base_url=http://127.0.0.1:${potPort}`,
+    );
+
     args.push(...(await getJsRuntimeArgs()));
+  }
+
+  const proxy = process.env.YTDLP_PROXY?.trim();
+  if (proxy) {
+    args.push('--proxy', proxy);
   }
 
   if (platform === 'tiktok' || platform === 'instagram') {
@@ -534,7 +562,7 @@ function mediaErrorFromOutput(output: string, fallback: string): MediaError {
     text.includes('captcha')
   ) {
     return new MediaError(
-      'Platform meminta login/verifikasi bot. Tambahkan cookies yt-dlp di server (YTDLP_COOKIES_B64) atau coba lagi nanti.',
+      'Platform meminta login/verifikasi bot. Coba lagi beberapa saat lagi atau gunakan tautan lain.',
       403,
       trimmed || undefined,
     );
@@ -1120,7 +1148,7 @@ async function inspectYouTubeOembedFallback(
       approxSizeBytes: lengthSeconds > 0 ? Math.round((320_000 * lengthSeconds) / 8) : 0,
     };
     const warning =
-      'Stream YouTube dibatasi verifikasi bot di IP server. Tambahkan YTDLP_COOKIES_B64 jika unduhan gagal.';
+      'Stream YouTube dibatasi verifikasi bot di IP server. Coba lagi beberapa saat lagi.';
 
     if (platform === 'youtube-music') {
       return {
@@ -1881,7 +1909,7 @@ async function searchAndDownloadMusic(options: {
   }
 
   throw new MediaError(
-    'Audio asli lagu ini dibatasi/DRM di server cloud. Pasang cookies YouTube (YTDLP_COOKIES_B64) atau coba link YouTube reguler.',
+    'Audio asli lagu ini dibatasi/DRM di server cloud. Coba lagi atau gunakan tautan YouTube reguler.',
     422,
   );
 }

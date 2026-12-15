@@ -74,6 +74,68 @@ function resolveAspectDimensions(
   }
 }
 
+export interface CompressionBudget {
+  totalKbps: number;
+  audioKbps: number;
+  videoKbps: number;
+  maxrateKbps: number;
+  bufsizeKbps: number;
+}
+
+/**
+ * Hitung anggaran bitrate dari target ukuran file. Durasi yang dipakai adalah
+ * durasi efektif (setelah trim & speed), sesuai output ffmpeg.
+ */
+export function computeCompressionBudget(
+  edits: VideoEditOptions,
+  effectiveDurationSeconds: number,
+): CompressionBudget | null {
+  if (!edits.targetSizeMb || edits.targetSizeMb <= 0) return null;
+
+  const targetBytes = edits.targetSizeMb * 1024 * 1024 * 0.93;
+  const duration = Math.max(0.1, effectiveDurationSeconds);
+  const totalKbps = Math.floor((targetBytes * 8) / duration / 1000);
+  const muted = edits.muted || edits.volumePercent === 0;
+
+  let audioKbps = 0;
+  if (!muted) {
+    if (edits.waHdOptimize) audioKbps = 160;
+    else if (totalKbps < 400) audioKbps = 96;
+    else if (totalKbps < 1000) audioKbps = 128;
+    else audioKbps = 160;
+  }
+
+  const videoKbps = Math.max(120, totalKbps - audioKbps);
+  return {
+    totalKbps,
+    audioKbps,
+    videoKbps,
+    maxrateKbps: Math.round(videoKbps * 1.15),
+    bufsizeKbps: Math.round(videoKbps * 2),
+  };
+}
+
+/**
+ * Batas tinggi otomatis agar video tidak pecah saat bitrate target rendah.
+ * WhatsApp HD selalu dibatasi 1080p; target kecil turun ke 720p/480p.
+ */
+function resolveAutoHeightCap(
+  edits: VideoEditOptions,
+  budget: CompressionBudget | null,
+): number | null {
+  if (!edits.autoScale) return null;
+
+  let cap = edits.waHdOptimize ? 1080 : null;
+  if (budget) {
+    if (budget.videoKbps < 250) {
+      cap = cap === null ? 480 : Math.min(cap, 480);
+    } else if (budget.videoKbps < 450) {
+      cap = cap === null ? 720 : Math.min(cap, 720);
+    }
+  }
+  return cap;
+}
+
 function buildAudioFilters(edits: VideoEditOptions, outputDurationSeconds: number): string[] {
   const filters: string[] = [];
 
@@ -115,6 +177,10 @@ export function buildFfmpegArgs(
   // GIF/WebP dibatasi 12 detik agar RAM & CPU server Railway tetap ringan.
   const inputDuration = isAnimatedExport ? Math.min(rawInputDuration, 12) : rawInputDuration;
   const outputDuration = Math.max(0.1, Number((inputDuration / edits.speed).toFixed(3)));
+
+  const budget = isAnimatedExport ? null : computeCompressionBudget(edits, outputDuration);
+  const heightCap = isAnimatedExport ? null : resolveAutoHeightCap(edits, budget);
+  const capFilters: string[] = heightCap ? [`scale=-2:'min(${heightCap},ih)'`] : [];
 
   const args: string[] = [
     '-y',
@@ -202,6 +268,7 @@ export function buildFfmpegArgs(
         `scale=${width}:${height}:force_original_aspect_ratio=increase`,
         `crop=${width}:${height}:(iw-${width})*${focusRatio}:(ih-${height})*${focusRatio}`,
         ...postFilters,
+        ...capFilters,
       ];
       filterComplex = `[0:v]${chain.join(',')}[vout]`;
     } else if (edits.padStyle === 'black') {
@@ -210,12 +277,14 @@ export function buildFfmpegArgs(
         `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
         `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
         ...postFilters,
+        ...capFilters,
       ];
       filterComplex = `[0:v]${chain.join(',')}[vout]`;
     } else {
       const preChain = preFilters.length > 0 ? `[0:v]${preFilters.join(',')}[vpre];` : '';
       const sourceLabel = preFilters.length > 0 ? '[vpre]' : '[0:v]';
-      const postChain = postFilters.length > 0 ? `,${postFilters.join(',')}` : '';
+      const postChainFilters = [...postFilters, ...capFilters];
+      const postChain = postChainFilters.length > 0 ? `,${postChainFilters.join(',')}` : '';
       filterComplex =
         `${preChain}${sourceLabel}split=2[fg][bg];` +
         `[bg]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},boxblur=20:5[bg_blur];` +
@@ -229,7 +298,7 @@ export function buildFfmpegArgs(
     } else if (edits.outputFormat === '720p') {
       scaleCap.push("scale=-2:'min(720,ih)'");
     }
-    const chain = [...preFilters, ...scaleCap, ...postFilters, 'scale=trunc(iw/2)*2:trunc(ih/2)*2'];
+    const chain = [...preFilters, ...scaleCap, ...postFilters, ...capFilters, 'scale=trunc(iw/2)*2:trunc(ih/2)*2'];
     filterComplex = `[0:v]${chain.join(',')}[vout]`;
   }
 
@@ -256,7 +325,11 @@ export function buildFfmpegArgs(
       if (audioFilters.length > 0) {
         args.push('-af', audioFilters.join(','));
       }
-      args.push('-c:a', 'aac', '-b:a', '192k');
+      const audioKbps = edits.waHdOptimize ? 160 : budget ? budget.audioKbps : 192;
+      args.push('-c:a', 'aac', '-b:a', `${Math.max(32, audioKbps)}k`);
+      if (edits.waHdOptimize) {
+        args.push('-ar', '44100');
+      }
     }
   }
 
@@ -276,6 +349,25 @@ export function buildFfmpegArgs(
       '0',
       outputPath,
     );
+  } else if (edits.waHdOptimize || budget) {
+    args.push('-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-movflags', '+faststart');
+    if (edits.waHdOptimize) {
+      // Profil & level yang paling diterima WhatsApp; 30fps mencegah re-encode.
+      args.push('-profile:v', 'high', '-level', '4.1', '-r', '30');
+    }
+    if (budget) {
+      args.push(
+        '-b:v',
+        `${budget.videoKbps}k`,
+        '-maxrate',
+        `${budget.maxrateKbps}k`,
+        '-bufsize',
+        `${budget.bufsizeKbps}k`,
+      );
+    } else {
+      args.push('-crf', '21');
+    }
+    args.push('-threads', '2', outputPath);
   } else {
     args.push(
       '-c:v',
@@ -288,6 +380,8 @@ export function buildFfmpegArgs(
       'yuv420p',
       '-movflags',
       '+faststart',
+      '-threads',
+      '2',
       outputPath,
     );
   }

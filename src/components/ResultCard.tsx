@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import { formatBytes, formatDuration } from '../lib/format';
+import { createCompressEdits } from '../lib/compress';
 import { platformLabel } from '../lib/platform';
 import type { DownloadUiState, MediaInspectResult, VideoEditOptions, VideoFormat } from '../lib/types';
+import { CompressSettings } from './CompressSettings';
+import { ShareResultCard } from './ShareResultCard';
 import { SlideshowGallery } from './SlideshowGallery';
 import { VideoEditorPanel } from './VideoEditorPanel';
 
@@ -44,6 +47,9 @@ export function ResultCard({
   onRetry,
 }: ResultCardProps) {
   const [previewFailed, setPreviewFailed] = useState(false);
+  const [quickTargetMb, setQuickTargetMb] = useState<number | null>(null);
+  const [quickWaHd, setQuickWaHd] = useState(false);
+  const [quickAutoScale, setQuickAutoScale] = useState(true);
 
   useEffect(() => {
     setPreviewFailed(false);
@@ -218,6 +224,46 @@ export function ResultCard({
             </div>
           </div>
 
+          <div className="mt-4">
+            <CompressSettings
+              idPrefix="quick"
+              targetSizeMb={quickTargetMb}
+              waHdOptimize={quickWaHd}
+              autoScale={quickAutoScale}
+              durationSeconds={result.durationSeconds}
+              disabled={isDownloading}
+              onChange={(patch) => {
+                if (patch.targetSizeMb !== undefined) setQuickTargetMb(patch.targetSizeMb);
+                if (patch.waHdOptimize !== undefined) setQuickWaHd(patch.waHdOptimize);
+                if (patch.autoScale !== undefined) setQuickAutoScale(patch.autoScale);
+              }}
+            />
+            <button
+              type="button"
+              onClick={() =>
+                onDownloadEdited(
+                  createCompressEdits(
+                    result,
+                    isYouTube ? selectedFormat.formatId : undefined,
+                    {
+                      targetSizeMb: quickTargetMb,
+                      waHdOptimize: quickWaHd,
+                      autoScale: quickAutoScale,
+                    },
+                  ),
+                )
+              }
+              disabled={isDownloading || (!quickWaHd && quickTargetMb === null)}
+              className="btn-primary mt-2 h-10 w-full text-sm"
+            >
+              {isEditDownloading
+                ? 'Memproses kompres…'
+                : quickTargetMb
+                  ? `Kompres ke ${quickTargetMb} MB${quickWaHd ? ' + WhatsApp HD' : ''}`
+                  : 'Kompres & Unduh'}
+            </button>
+          </div>
+
           {result.warning ? (
             <p className="mt-3 rounded-md border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--text-secondary)]">
               {result.warning}
@@ -240,7 +286,16 @@ export function ResultCard({
                   : 'Mengunduh…'}
               </p>
             ) : null}
-            {downloadState.status === 'done' ? (
+            {downloadState.status === 'done' && downloadState.mode === 'edited' ? (
+              downloadState.shareFile && downloadState.downloadUrl ? (
+                <ShareResultCard
+                  file={downloadState.shareFile}
+                  downloadUrl={downloadState.downloadUrl}
+                  title={result.title}
+                  filename={downloadState.filename}
+                />
+              ) : null
+            ) : downloadState.status === 'done' ? (
               <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
                 <p className="mono text-[13px] font-medium text-[var(--success)]">
                   {downloadState.manualSaveRequired && downloadState.downloadUrl

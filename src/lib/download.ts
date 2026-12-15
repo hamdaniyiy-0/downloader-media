@@ -290,6 +290,70 @@ export async function requestEditedDownload(
   };
 }
 
+export async function fetchEditedFileBlob(options: {
+  url: string;
+  filename?: string;
+  signal?: AbortSignal;
+  onProgress?: (percent: number) => void;
+}): Promise<{ blob: Blob; filename: string }> {
+  let response: Response;
+  try {
+    response = await fetch(options.url, { signal: options.signal });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      throw new DownloadError('Pengambilan hasil edit dibatalkan.', 499);
+    }
+    throw new DownloadError(BACKEND_UNREACHABLE_MESSAGE);
+  }
+
+  if (!response.ok) {
+    let message = 'Gagal mengambil hasil edit dari server.';
+    try {
+      const payload = (await response.json()) as { error?: string };
+      if (payload.error) message = payload.error;
+    } catch {
+      // Gunakan pesan default.
+    }
+    throw new DownloadError(message, response.status);
+  }
+
+  const contentType = response.headers.get('content-type') ?? '';
+  if (contentType.includes('application/json')) {
+    throw new DownloadError('Server mengembalikan respons yang tidak valid.');
+  }
+
+  const totalBytes = Number(response.headers.get('content-length') || 0);
+  const filename =
+    options.filename ||
+    filenameFromDisposition(response.headers.get('content-disposition')) ||
+    'mediavault.mp4';
+
+  if (!response.body) {
+    const blob = await response.blob();
+    options.onProgress?.(100);
+    return { blob, filename };
+  }
+
+  const reader = response.body.getReader();
+  const chunks: BlobPart[] = [];
+  let received = 0;
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      received += value.byteLength;
+      if (totalBytes > 0) {
+        options.onProgress?.(Math.min(99, Math.round((received / totalBytes) * 100)));
+      }
+    }
+  }
+
+  options.onProgress?.(100);
+  return { blob: new Blob(chunks, { type: contentType || 'video/mp4' }), filename };
+}
+
 export async function requestMusicMp3Download(request: {
   sourceUrl: string;
   title: string;

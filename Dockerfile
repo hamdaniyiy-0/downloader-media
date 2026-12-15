@@ -1,10 +1,13 @@
-# --- Deno binary (untuk JS runtime / n-challenge YouTube) ---
+# --- Deno binary (JS runtime untuk yt-dlp / n-challenge YouTube) ---
 FROM denoland/deno:bin AS deno
 
-FROM node:20-bookworm-slim
+# Node 22 wajib untuk server POT bgutil-ytdlp-pot-provider (engines: node >=22).
+FROM node:22-bookworm-slim
 
-# ffmpeg untuk merge/MP3, python3-pip untuk yt-dlp[default] (termasuk yt-dlp-ejs),
-# unzip & curl untuk perkakas pendukung.
+# Perkakas sistem:
+# - ffmpeg: merge video+audio & MP3
+# - python3-pip: yt-dlp, plugin POT, curl-cffi
+# - git + build-essential: build server POT (npm ci + tsc, termasuk canvas)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     python3 \
@@ -12,6 +15,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     unzip \
+    git \
+    build-essential \
+    pkg-config \
+    libcairo2-dev \
+    libpango1.0-dev \
+    libjpeg62-turbo-dev \
+    libgif-dev \
+    librsvg2-dev \
   && rm -rf /var/lib/apt/lists/*
 
 # Deno dari image resmi (tanpa installer interaktif)
@@ -22,8 +33,20 @@ RUN chmod a+rx /usr/local/bin/deno
 # curl-cffi dipasang terpisah: wajib untuk --impersonate (TikTok/Instagram).
 RUN pip3 install --no-cache-dir --break-system-packages -U "yt-dlp[default]" curl-cffi
 
+# Plugin PO Token: memberi token ke yt-dlp dari server bgutil di 127.0.0.1:4416.
+RUN pip3 install --no-cache-dir --break-system-packages -U bgutil-ytdlp-pot-provider
+
+# Server pembuat PO Token. Dijalankan oleh entrypoint, bukan diekspos ke publik.
+ARG BGUTIL_VERSION=2.0.2
+RUN git clone --depth 1 --single-branch --branch "${BGUTIL_VERSION}" \
+      https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /opt/bgutil \
+  && cd /opt/bgutil/server \
+  && npm ci \
+  && npx tsc \
+  && rm -rf /root/.npm
+
 # Gagalkan build lebih awal kalau tool inti tidak tersedia.
-RUN yt-dlp --version && deno --version && ffmpeg -version | head -n 1
+RUN yt-dlp --version && node --version && deno --version && ffmpeg -version | head -n 1
 
 WORKDIR /app
 
@@ -43,7 +66,8 @@ ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 ENV YTDLP_BIN=yt-dlp
 ENV YTDLP_JS_RUNTIME=deno
+ENV BGUTIL_POT_PORT=4416
 
 EXPOSE 3001
 
-CMD ["npm", "start"]
+ENTRYPOINT ["bash", "scripts/start-container.sh"]
